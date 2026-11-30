@@ -8,7 +8,7 @@ use super::{GAP_PX, PADDING_PX, ROW_PX, SWATCH_PX, ToolbarControl, ToolbarLayout
 
 /// Font size for toolbar labels. UI labels never use the configured
 /// annotation text-size presets.
-const UI_FONT_PX: u32 = 14;
+const UI_FONT_PX: u32 = 12;
 const BAR_BACKGROUND: [u8; 3] = [24, 24, 28];
 const BORDER_COLOR: [u8; 3] = [92, 92, 102];
 const ACCENT_COLOR: [u8; 3] = [64, 156, 255];

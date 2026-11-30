@@ -7,17 +7,17 @@ pub(crate) mod paint;
 mod tests;
 
 /// Row height of every toolbar and picker control.
-const ROW_PX: u32 = 36;
+const ROW_PX: u32 = 28;
 /// Padding between the bar edge and its controls.
-const PADDING_PX: i32 = 8;
+const PADDING_PX: i32 = 6;
 /// Gap between adjacent controls and rows.
-const GAP_PX: i32 = 6;
+const GAP_PX: i32 = 4;
 /// Distance from the monitor top for first placement.
 const TOP_OFFSET_PX: i32 = 12;
 /// Conservative advance width per character of the monospace UI font.
-const CHAR_PX: u32 = 9;
+const CHAR_PX: u32 = 8;
 /// Side length of a color swatch.
-const SWATCH_PX: u32 = 16;
+const SWATCH_PX: u32 = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DisplayGeometry {
