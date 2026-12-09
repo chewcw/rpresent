@@ -8,6 +8,7 @@ use x11::glx;
 use x11::xlib;
 
 use crate::OverlayError;
+use crate::border::BorderStyle;
 use crate::capture::CapturedFrame;
 
 fn runtime_error(error: impl std::fmt::Display) -> OverlayError {
@@ -138,6 +139,13 @@ pub(crate) struct GlxRenderer {
     context: glx::GLXContext,
     gl: Option<glow::Context>,
     program: Option<glow::Program>,
+    border_program: Option<glow::Program>,
+    border_uniforms: Option<(
+        glow::UniformLocation,
+        glow::UniformLocation,
+        glow::UniformLocation,
+    )>,
+    border: Option<BorderStyle>,
     vao: Option<glow::VertexArray>,
     vbo: Option<glow::Buffer>,
     texture: Option<glow::Texture>,
@@ -198,6 +206,9 @@ impl GlxRenderer {
                 context,
                 gl: None,
                 program: None,
+                border_program: None,
+                border_uniforms: None,
+                border: None,
                 vao: None,
                 vbo: None,
                 texture: None,
@@ -225,6 +236,11 @@ impl GlxRenderer {
     #[allow(dead_code)]
     pub fn visual(&self) -> (u8, u32) {
         (self.depth, self.visual_id)
+    }
+
+    /// Sets the frame drawn over the zoom image, or clears it with `None`.
+    pub fn set_border(&mut self, border: Option<BorderStyle>) {
+        self.border = border;
     }
 
     /// Creates the drawable with the same Xlib connection that owns GLX.
@@ -333,6 +349,16 @@ impl GlxRenderer {
             gl.get_uniform_location(program, "u_texture")
                 .ok_or_else(|| runtime_error("missing u_texture uniform"))?
         };
+        let border_program = create_program(&gl, BORDER_VERTEX_SHADER, BORDER_FRAGMENT_SHADER)?;
+        let border_uniform = |name| unsafe {
+            gl.get_uniform_location(border_program, name)
+                .ok_or_else(|| runtime_error(format!("missing {name} uniform")))
+        };
+        let border_uniforms = (
+            border_uniform("u_viewport")?,
+            border_uniform("u_size")?,
+            border_uniform("u_color")?,
+        );
 
         unsafe {
             gl.bind_vertex_array(Some(vao));
@@ -391,6 +417,8 @@ impl GlxRenderer {
         self.u_translate = Some(u_translate);
         self.u_scale = Some(u_scale);
         self.u_texture = Some(u_texture);
+        self.border_program = Some(border_program);
+        self.border_uniforms = Some(border_uniforms);
         self.window = window as xlib::Window;
 
         self.set_swap_interval(0);
@@ -524,6 +552,9 @@ impl Drop for GlxRenderer {
                 if let Some(program) = self.program {
                     gl.delete_program(program);
                 }
+                if let Some(program) = self.border_program {
+                    gl.delete_program(program);
+                }
                 if let Some(vao) = self.vao {
                     gl.delete_vertex_array(vao);
                 }
@@ -576,5 +607,30 @@ out vec4 color;
 
 void main() {
     color = texture(u_texture, v_uv);
+}
+"#;
+
+const BORDER_VERTEX_SHADER: &str = r#"#version 330 core
+layout (location = 0) in vec2 a_pos;
+out vec2 v_pos;
+void main() {
+    v_pos = a_pos;
+    gl_Position = vec4(a_pos * 2.0 - 1.0, 0.0, 1.0);
+}
+"#;
+
+const BORDER_FRAGMENT_SHADER: &str = r#"#version 330 core
+in vec2 v_pos;
+uniform vec2 u_viewport;
+uniform float u_size;
+uniform vec4 u_color;
+out vec4 color;
+void main() {
+    vec2 pixel = v_pos * u_viewport;
+    vec2 room = min(pixel, u_viewport - pixel);
+    if (room.x >= u_size && room.y >= u_size) {
+        discard;
+    }
+    color = u_color;
 }
 "#;
