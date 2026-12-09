@@ -293,6 +293,14 @@ pub struct ZoomConfig {
     pub drag_friction: f32,
     #[serde(default = "default_scale_friction")]
     pub scale_friction: f32,
+    #[serde(default = "default_show_zoom_border")]
+    pub show_border: bool,
+    #[serde(default = "default_zoom_border_color")]
+    pub border_color: String,
+    #[serde(default = "default_zoom_border_size_px")]
+    pub border_size_px: u32,
+    #[serde(default = "default_zoom_border_opacity")]
+    pub border_opacity: f32,
 }
 
 impl Default for ZoomConfig {
@@ -305,6 +313,10 @@ impl Default for ZoomConfig {
             scroll_speed: default_scroll_speed(),
             drag_friction: default_drag_friction(),
             scale_friction: default_scale_friction(),
+            show_border: default_show_zoom_border(),
+            border_color: default_zoom_border_color(),
+            border_size_px: default_zoom_border_size_px(),
+            border_opacity: default_zoom_border_opacity(),
         }
     }
 }
@@ -318,6 +330,7 @@ impl ZoomConfig {
             ("scroll_speed", self.scroll_speed),
             ("drag_friction", self.drag_friction),
             ("scale_friction", self.scale_friction),
+            ("border_opacity", self.border_opacity),
         ] {
             if !value.is_finite() {
                 return Err(ConfigError::InvalidZoom {
@@ -349,6 +362,13 @@ impl ZoomConfig {
                     reason: "must be positive",
                 });
             }
+        }
+        // A typo in the colour would otherwise draw a white frame with no warning.
+        if parse_rgb(&self.border_color).is_none() {
+            return Err(ConfigError::InvalidZoom {
+                field: "border_color",
+                reason: "must be a #RRGGBB color",
+            });
         }
         Ok(())
     }
@@ -533,6 +553,22 @@ fn default_drag_friction() -> f32 {
 
 fn default_scale_friction() -> f32 {
     5.0
+}
+
+fn default_show_zoom_border() -> bool {
+    true
+}
+
+fn default_zoom_border_color() -> String {
+    "#00b3ff".to_owned()
+}
+
+fn default_zoom_border_size_px() -> u32 {
+    4
+}
+
+fn default_zoom_border_opacity() -> f32 {
+    1.0
 }
 
 fn default_stroke_width_px() -> u32 {
