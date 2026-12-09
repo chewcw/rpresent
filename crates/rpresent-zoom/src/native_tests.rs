@@ -386,3 +386,116 @@ fn native_capture_and_glx_preserve_row_colors() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a private X11 display with GLX"]
+fn native_rendered_window_draws_the_border_ring() {
+    use x11rb::connection::Connection as _;
+
+    use crate::border::BorderStyle;
+    use crate::capture::CapturedFrame;
+    use crate::glx::GlxRenderer;
+
+    let (connection, screen_num) = x11rb::connect(None).unwrap();
+    let screen = &connection.setup().roots[screen_num];
+    let (width, height) = (24_u32, 16_u32);
+    let frame =
+        CapturedFrame::new(width, height, vec![0x40; (width * height * 4) as usize]).unwrap();
+
+    let mut renderer = unsafe { GlxRenderer::new(screen_num as i32).unwrap() };
+    let window = renderer
+        .create_window(screen.root.into(), 0, 0, width, height, screen.black_pixel)
+        .unwrap();
+    renderer.attach(window).unwrap();
+    renderer.upload_frame(&frame).unwrap();
+    renderer.set_border(Some(BorderStyle {
+        size_px: 4,
+        color: [1.0, 0.0, 0.0, 1.0],
+    }));
+    renderer.map_window();
+    renderer.draw(1.0, (0.0, 0.0), (width, height)).unwrap();
+    renderer.wait_complete();
+
+    let (rendered, _) =
+        x11rb::image::Image::get(&connection, window, 0, 0, width as u16, height as u16).unwrap();
+    let pixel = |x: u16, y: u16| rendered.get_pixel(x, y) & 0x00ff_ffff;
+    assert_eq!(pixel(1, 1), 0xff_00_00, "top left ring pixel");
+    assert_eq!(pixel(4, 4), 0x40_40_40, "first pixel inside the ring");
+    assert_eq!(
+        pixel(width as u16 / 2, height as u16 / 2),
+        0x40_40_40,
+        "centre"
+    );
+}
+
+fn config_with_border(show_border: bool) -> Arc<ConfigService> {
+    let mut config = Config::default();
+    config.zoom.show_border = show_border;
+    Arc::new(ConfigService::new(PathBuf::from("native-test.toml"), config).unwrap())
+}
+
+fn activate_and_read_corner(
+    connection: &x11rb::rust_connection::RustConnection,
+    show_border: bool,
+) -> u32 {
+    let (handle, inbox) = channel().expect("zoom transport");
+    let (sink, events) = event_sink();
+    let runtime = thread::spawn(move || run_overlay(config_with_border(show_border), inbox, sink));
+
+    wait_for(&events, |event| matches!(event, ZoomEvent::Ready));
+    handle
+        .send(ZoomRuntimeRequest::SelectMonitor { operation: 1 })
+        .expect("select");
+    let ZoomEvent::Selected { monitor, .. } =
+        wait_for(&events, |event| matches!(event, ZoomEvent::Selected { .. }))
+    else {
+        unreachable!()
+    };
+    handle
+        .send(ZoomRuntimeRequest::Prepare {
+            operation: 2,
+            monitor,
+        })
+        .expect("prepare");
+    let ZoomEvent::Prepared { window, .. } =
+        wait_for(&events, |event| matches!(event, ZoomEvent::Prepared { .. }))
+    else {
+        unreachable!()
+    };
+    // The window shows its black background until the worker redraws on the
+    // expose event that mapping raises, so poll until a drawn pixel appears.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let corner = loop {
+        let (image, _) = x11rb::image::Image::get(connection, window, 0, 0, 1, 1).unwrap();
+        let corner = image.get_pixel(0, 0) & 0x00ff_ffff;
+        if corner != 0 || Instant::now() >= deadline {
+            break corner;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    handle
+        .send(ZoomRuntimeRequest::Close { operation: 3 })
+        .expect("close");
+    wait_for(&events, |event| matches!(event, ZoomEvent::Closed { .. }));
+    drop(handle);
+    runtime
+        .join()
+        .expect("native runtime thread")
+        .expect("native runtime");
+    corner
+}
+
+#[test]
+#[ignore = "requires a private X11 display with GLX"]
+fn native_zoom_runs_draw_the_configured_frame() {
+    const FRAME: u32 = 0x00_b3_ff;
+
+    let (connection, _) = x11rb::connect(None).unwrap();
+
+    // With show_border on, the renderer draws the frame, so the corner pixel is the frame colour.
+    assert_eq!(activate_and_read_corner(&connection, true), FRAME);
+    // With show_border off, the corner shows whatever the zoom window captured.
+    // Other tests share the root window, so that colour is not stable. Only check that the frame colour is absent.
+    assert_ne!(activate_and_read_corner(&connection, false), FRAME);
+}

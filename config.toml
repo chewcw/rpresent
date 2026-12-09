@@ -57,6 +57,10 @@ max_scale = 6.0
 scroll_speed = 0.25
 drag_friction = 6.0
 scale_friction = 5.0
+show_border = true
+border_color = "#00b3ff"
+border_size_px = 4
+border_opacity = 1.0
 
 [shortcuts.global]
 "annotation.toggle" = "Ctrl+Alt+2"

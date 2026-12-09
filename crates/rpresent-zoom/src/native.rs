@@ -12,6 +12,7 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::OverlayError;
 use crate::ZoomCommand;
+use crate::border::{BorderStyle, border_style};
 use crate::capture::{CaptureError, CapturedFrame};
 use crate::glx::GlxRenderer;
 use crate::runtime::{ZoomEvent, ZoomEventSink, ZoomRuntimeRequest};
@@ -56,6 +57,7 @@ fn run_inner(
     };
     select_randr_notifications(&connection, root);
     let navigation = config_service.zoom().into();
+    let border = border_style(config_service.zoom());
     let mut session = ZoomSession::new(navigation);
     let x11_fd = connection.stream().as_raw_fd();
     let mut window = None;
@@ -77,6 +79,7 @@ fn run_inner(
             &mut session,
             &mut window,
             &mut selected,
+            border,
             inbox,
             &events,
         )? {
@@ -182,6 +185,7 @@ fn handle_requests(
     session: &mut ZoomSession,
     window: &mut Option<NativeWindow>,
     selected: &mut Option<MonitorRect>,
+    border: Option<BorderStyle>,
     inbox: &mut ZoomInbox,
     events: &ZoomEventSink,
 ) -> Result<LoopAction, OverlayError> {
@@ -209,7 +213,7 @@ fn handle_requests(
                 }
             }
             ZoomRuntimeRequest::Prepare { operation, monitor } => {
-                match prepare(connection, screen_num, root, monitor, session) {
+                match prepare(connection, screen_num, root, monitor, session, border) {
                     Ok(native_window) => {
                         let window_id = native_window.window;
                         *window = Some(native_window);
@@ -295,6 +299,7 @@ fn prepare(
     root: Window,
     monitor: MonitorRect,
     session: &mut ZoomSession,
+    border: Option<BorderStyle>,
 ) -> Result<NativeWindow, OverlayError> {
     let frame = capture_frame(connection, screen_num, root, monitor)?;
     let mut renderer = unsafe { GlxRenderer::new(screen_num as i32)? };
@@ -308,7 +313,15 @@ fn prepare(
         screen.black_pixel,
     )?;
 
-    match attach_and_map(connection, &mut renderer, window, monitor, session, &frame) {
+    match attach_and_map(
+        connection,
+        &mut renderer,
+        window,
+        monitor,
+        session,
+        &frame,
+        border,
+    ) {
         Ok(()) => Ok(NativeWindow {
             window,
             monitor,
@@ -332,6 +345,7 @@ fn attach_and_map(
     monitor: MonitorRect,
     session: &mut ZoomSession,
     frame: &CapturedFrame,
+    border: Option<BorderStyle>,
 ) -> Result<(), OverlayError> {
     connection
         .change_window_attributes(
@@ -344,6 +358,7 @@ fn attach_and_map(
     connection.flush().map_err(runtime_error)?;
 
     renderer.attach(window)?;
+    renderer.set_border(border);
     renderer.upload_frame(frame)?;
     session.activated(monitor);
     if let Some(camera) = session.camera() {

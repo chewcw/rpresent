@@ -227,6 +227,48 @@ fn zoom_requires_valid_finite_motion_parameters() {
 }
 
 #[test]
+fn zoom_border_keys_parse_and_fall_back_to_the_defaults() {
+    let config = load_from_str(
+        "[zoom]\nshow_border = false\nborder_color = \"#ff0000\"\nborder_size_px = 9\nborder_opacity = 0.5\n",
+    )
+    .unwrap();
+    assert!(!config.zoom.show_border);
+    assert_eq!(config.zoom.border_color, "#ff0000");
+    assert_eq!(config.zoom.border_size_px, 9);
+    assert_eq!(config.zoom.border_opacity, 0.5);
+
+    let defaults = load_from_str("[zoom]\n").unwrap();
+    assert!(defaults.zoom.show_border);
+    assert_eq!(defaults.zoom.border_color, "#00b3ff");
+    assert_eq!(defaults.zoom.border_size_px, 4);
+    assert_eq!(defaults.zoom.border_opacity, 1.0);
+}
+
+#[test]
+fn zoom_rejects_an_invalid_border_colour() {
+    for value in ["\"00b3ff\"", "\"#00b3f\"", "\"#00b3ff00\""] {
+        let text = format!("[zoom]\nborder_color = {value}\n");
+        let error = load_from_str(&text).unwrap_err();
+        assert!(
+            error.to_string().contains("border_color"),
+            "{value}: {error}"
+        );
+    }
+}
+
+#[test]
+fn zoom_rejects_a_non_finite_border_opacity() {
+    for value in ["nan", "inf", "-inf"] {
+        let text = format!("[zoom]\nborder_opacity = {value}\n");
+        let error = load_from_str(&text).unwrap_err();
+        assert!(
+            error.to_string().contains("border_opacity"),
+            "{value}: {error}"
+        );
+    }
+}
+
+#[test]
 fn missing_config_path_returns_the_built_in_defaults() {
     let tempdir = tempdir().unwrap();
     let path = tempdir.path().join("missing.toml");
@@ -307,6 +349,8 @@ fn default_config_file_is_written_with_all_sections() {
         default.shortcuts.wheel.modifiers
     )));
     assert!(contents.contains(&format!("radius_px = {}", default.spotlight.radius_px)));
+    assert!(contents.contains(&format!("border_color = \"{}\"", default.zoom.border_color)));
+    assert!(contents.contains(&format!("border_size_px = {}", default.zoom.border_size_px)));
     assert!(contents.contains(&format!(
         "shade_opacity = {}",
         default.spotlight.shade_opacity

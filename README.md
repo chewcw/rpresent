@@ -207,6 +207,17 @@ Supported shapes are `circle`, `square`, `star`, and `ngon`. A square accepts `c
 
 Zoom is idle until activated. Activation captures the monitor under the pointer once, then displays that fixed image. Moving the pointer does not recapture the screen.
 
+While the zoom view is on screen, a frame marks the edge of the monitor, so you can see that zoom owns the pointer. The frame keeps the same thickness at every zoom scale. These `[zoom]` keys control it:
+
+```toml
+show_border = true
+border_color = "#00b3ff"
+border_size_px = 4
+border_opacity = 1.0
+```
+
+Set `show_border = false`, or `border_size_px = 0`, to remove the frame.
+
 While zoom owns input:
 
 - hold the configured wheel modifier and scroll to change scale
