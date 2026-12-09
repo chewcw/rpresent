@@ -316,6 +316,7 @@ impl Session {
             }
             AnnotationCommand::Toggle => {
                 if self.editing_requested {
+                    self.clear_on_leave();
                     self.mark_selection();
                     self.cancel();
                     self.selection = None;
@@ -618,6 +619,7 @@ impl Session {
         } else if self.selection.is_some() {
             self.selection = None;
         } else {
+            self.clear_on_leave();
             self.editing_requested = false;
         }
     }
@@ -1530,6 +1532,63 @@ mod tests {
         session.command(AnnotationCommand::Off).unwrap();
 
         assert!(!session.status().editing_requested);
+        assert!(!session.status().has_content);
+        assert!(session.document().objects().is_empty());
+    }
+
+    #[test]
+    fn toggle_off_clears_the_drawings_when_configured() {
+        let mut session = clearing_session();
+        drag(&mut session, Point { x: 0, y: 0 }, Point { x: 50, y: 0 });
+        assert_eq!(session.document().objects().len(), 1);
+
+        session.command(AnnotationCommand::Toggle).unwrap();
+
+        assert!(!session.status().editing_requested);
+        assert!(!session.status().has_content);
+        assert!(session.document().objects().is_empty());
+    }
+
+    #[test]
+    fn escape_from_idle_editing_clears_the_drawings_when_configured() {
+        let mut session = clearing_session();
+        drag(&mut session, Point { x: 0, y: 0 }, Point { x: 50, y: 0 });
+        assert_eq!(session.document().objects().len(), 1);
+
+        key(&mut session, Key::Esc, None, Modifiers::default());
+
+        assert!(!session.status().editing_requested);
+        assert!(!session.status().has_content);
+        assert!(session.document().objects().is_empty());
+    }
+
+    #[test]
+    fn undo_after_leaving_restores_the_cleared_drawings() {
+        let mut session = clearing_session();
+        drag(&mut session, Point { x: 0, y: 0 }, Point { x: 50, y: 0 });
+        let ids: Vec<ObjectId> = session.document().objects().iter().map(|o| o.id).collect();
+
+        session.command(AnnotationCommand::Toggle).unwrap();
+        session.command(AnnotationCommand::Undo).unwrap();
+
+        let restored: Vec<ObjectId> = session.document().objects().iter().map(|o| o.id).collect();
+        assert_eq!(restored, ids);
+    }
+
+    #[test]
+    fn leaving_with_a_text_draft_discards_the_draft_and_the_drawings() {
+        let mut session = clearing_session();
+        drag(&mut session, Point { x: 0, y: 0 }, Point { x: 50, y: 0 });
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Text))
+            .unwrap();
+        click(&mut session, Point { x: 10, y: 20 }, Duration::ZERO);
+        type_text(&mut session, "draft");
+        assert!(session.status().text_editing);
+
+        session.command(AnnotationCommand::Toggle).unwrap();
+
+        assert!(!session.status().text_editing);
         assert!(!session.status().has_content);
         assert!(session.document().objects().is_empty());
     }
