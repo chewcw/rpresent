@@ -755,7 +755,6 @@ mod tests {
         runtime.flush(now());
     }
 
-    // crates/rpresent-annotation/src/runtime.rs
     fn last_status(events: &Arc<Mutex<Vec<AnnotationEvent>>>) -> AnnotationStatus {
         all_events(events)
             .into_iter()
