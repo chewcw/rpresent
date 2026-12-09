@@ -603,7 +603,7 @@ fn default_history_depth() -> usize {
     64
 }
 
-fn parse_rgb(text: &str) -> Option<[u8; 3]> {
+pub fn parse_rgb(text: &str) -> Option<[u8; 3]> {
     let digits = text.strip_prefix('#')?;
     if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;

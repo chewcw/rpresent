@@ -1,3 +1,4 @@
+pub mod border;
 pub mod capture;
 pub mod command;
 pub mod navigation;
