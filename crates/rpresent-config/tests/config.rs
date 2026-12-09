@@ -400,3 +400,16 @@ fn ellipse_is_a_valid_default_tool() {
     let config = load_from_str("[annotation]\ndefault_tool = \"ellipse\"\n").unwrap();
     assert_eq!(config.annotation.default_tool, AnnotationTool::Ellipse);
 }
+
+#[test]
+fn clear_on_exit_defaults_to_false_and_parses_when_set() {
+    let default = Config::default();
+    assert!(!default.annotation.clear_on_exit);
+
+    let config = load_from_str("[annotation]\nclear_on_exit = true\n").unwrap();
+    assert!(config.annotation.clear_on_exit);
+    assert!(config.annotation.validate().is_ok());
+
+    let text = rpresent_config::default_config_toml();
+    assert!(text.contains("clear_on_exit = false"));
+}

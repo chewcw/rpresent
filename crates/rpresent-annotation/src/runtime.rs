@@ -618,8 +618,20 @@ mod tests {
         Arc<Mutex<Log>>,
         Arc<Mutex<Vec<AnnotationEvent>>>,
     ) {
+        setup_with(fail_upload, Config::default())
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn setup_with(
+        fail_upload: bool,
+        config: Config,
+    ) -> (
+        AnnotationRuntime,
+        Arc<Mutex<Log>>,
+        Arc<Mutex<Vec<AnnotationEvent>>>,
+    ) {
         let config = Arc::new(
-            ConfigService::new(PathBuf::from("test.toml"), Config::default())
+            ConfigService::new(PathBuf::from("test.toml"), config)
                 .expect("valid test configuration"),
         );
         let log = Arc::new(Mutex::new(Log {
@@ -741,6 +753,38 @@ mod tests {
         );
         runtime.process(AnnotationRequest::Ownership { epoch: Some(1) }, now());
         runtime.flush(now());
+    }
+
+    fn last_status(events: &Arc<Mutex<Vec<AnnotationEvent>>>) -> AnnotationStatus {
+        all_events(events)
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                AnnotationEvent::Status(status) => Some(status),
+                _ => None,
+            })
+            .expect("the runtime publishes status")
+    }
+
+    #[test]
+    fn leaving_editing_with_clear_on_exit_reports_no_content() {
+        let config = Config {
+            annotation: AnnotationConfig {
+                clear_on_exit: true,
+                ..AnnotationConfig::default()
+            },
+            ..Config::default()
+        };
+        let (mut runtime, _, events) = setup_with(false, config);
+        show_editing(&mut runtime);
+        draw_dot(&mut runtime);
+        assert!(last_status(&events).has_content);
+
+        runtime.process(AnnotationRequest::Command(AnnotationCommand::Off), now());
+
+        let status = last_status(&events);
+        assert!(!status.editing_requested);
+        assert!(!status.has_content);
     }
 
     #[test]

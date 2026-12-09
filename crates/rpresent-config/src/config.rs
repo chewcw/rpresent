@@ -126,6 +126,9 @@ pub struct AnnotationConfig {
     pub text_size_px: u32,
     #[serde(default = "default_history_depth")]
     pub history_depth: usize,
+    /// Clear the committed drawings when annotation editing is left.
+    #[serde(default = "default_clear_on_exit")]
+    pub clear_on_exit: bool,
 }
 
 impl AnnotationConfig {
@@ -272,6 +275,7 @@ impl Default for AnnotationConfig {
             text_sizes_px: default_text_sizes_px(),
             text_size_px: default_text_size_px(),
             history_depth: default_history_depth(),
+            clear_on_exit: default_clear_on_exit(),
         }
     }
 }
@@ -601,6 +605,10 @@ fn default_text_size_px() -> u32 {
 
 fn default_history_depth() -> usize {
     64
+}
+
+fn default_clear_on_exit() -> bool {
+    false
 }
 
 pub fn parse_rgb(text: &str) -> Option<[u8; 3]> {
