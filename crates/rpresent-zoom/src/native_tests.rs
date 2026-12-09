@@ -427,3 +427,102 @@ fn native_rendered_window_draws_the_border_ring() {
         "centre"
     );
 }
+
+fn config_with_border(show_border: bool) -> Arc<ConfigService> {
+    let mut config = Config::default();
+    config.zoom.show_border = show_border;
+    Arc::new(ConfigService::new(PathBuf::from("native-test.toml"), config).unwrap())
+}
+
+fn activate_and_read_corner(
+    connection: &x11rb::rust_connection::RustConnection,
+    show_border: bool,
+) -> u32 {
+    let (handle, inbox) = channel().expect("zoom transport");
+    let (sink, events) = event_sink();
+    let runtime = thread::spawn(move || run_overlay(config_with_border(show_border), inbox, sink));
+
+    wait_for(&events, |event| matches!(event, ZoomEvent::Ready));
+    handle
+        .send(ZoomRuntimeRequest::SelectMonitor { operation: 1 })
+        .expect("select");
+    let ZoomEvent::Selected { monitor, .. } =
+        wait_for(&events, |event| matches!(event, ZoomEvent::Selected { .. }))
+    else {
+        unreachable!()
+    };
+    handle
+        .send(ZoomRuntimeRequest::Prepare {
+            operation: 2,
+            monitor,
+        })
+        .expect("prepare");
+    let ZoomEvent::Prepared { window, .. } =
+        wait_for(&events, |event| matches!(event, ZoomEvent::Prepared { .. }))
+    else {
+        unreachable!()
+    };
+    // The window shows its black background until the worker redraws on the
+    // expose event that mapping raises, so poll until a drawn pixel appears.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let corner = loop {
+        let (image, _) = x11rb::image::Image::get(connection, window, 0, 0, 1, 1).unwrap();
+        let corner = image.get_pixel(0, 0) & 0x00ff_ffff;
+        if corner != 0 || Instant::now() >= deadline {
+            break corner;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    handle
+        .send(ZoomRuntimeRequest::Close { operation: 3 })
+        .expect("close");
+    wait_for(&events, |event| matches!(event, ZoomEvent::Closed { .. }));
+    drop(handle);
+    runtime
+        .join()
+        .expect("native runtime thread")
+        .expect("native runtime");
+    corner
+}
+
+#[test]
+#[ignore = "requires a private X11 display with GLX"]
+fn native_zoom_runs_draw_the_configured_frame() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateGCAux, Rectangle};
+
+    const BACKGROUND: u32 = 0x20_40_60;
+    const FRAME: u32 = 0x00_b3_ff;
+
+    let (connection, screen_num) = x11rb::connect(None).unwrap();
+    let screen = &connection.setup().roots[screen_num];
+
+    // The worker captures the root, so a known fill keeps the corner pixel predictable.
+    let fill_root = || {
+        let gc = connection.generate_id().unwrap();
+        let aux = CreateGCAux::new().foreground(BACKGROUND);
+        connection
+            .create_gc(gc, screen.root, &aux)
+            .unwrap()
+            .check()
+            .unwrap();
+        let area = [Rectangle {
+            x: 0,
+            y: 0,
+            width: screen.width_in_pixels,
+            height: screen.height_in_pixels,
+        }];
+        connection
+            .poly_fill_rectangle(screen.root, gc, &area)
+            .unwrap()
+            .check()
+            .unwrap();
+        connection.free_gc(gc).unwrap().check().unwrap();
+    };
+
+    fill_root();
+    assert_eq!(activate_and_read_corner(&connection, true), FRAME);
+    fill_root();
+    assert_eq!(activate_and_read_corner(&connection, false), BACKGROUND);
+}
