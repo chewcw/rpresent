@@ -386,3 +386,44 @@ fn native_capture_and_glx_preserve_row_colors() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a private X11 display with GLX"]
+fn native_rendered_window_draws_the_border_ring() {
+    use x11rb::connection::Connection as _;
+
+    use crate::border::BorderStyle;
+    use crate::capture::CapturedFrame;
+    use crate::glx::GlxRenderer;
+
+    let (connection, screen_num) = x11rb::connect(None).unwrap();
+    let screen = &connection.setup().roots[screen_num];
+    let (width, height) = (24_u32, 16_u32);
+    let frame =
+        CapturedFrame::new(width, height, vec![0x40; (width * height * 4) as usize]).unwrap();
+
+    let mut renderer = unsafe { GlxRenderer::new(screen_num as i32).unwrap() };
+    let window = renderer
+        .create_window(screen.root.into(), 0, 0, width, height, screen.black_pixel)
+        .unwrap();
+    renderer.attach(window).unwrap();
+    renderer.upload_frame(&frame).unwrap();
+    renderer.set_border(Some(BorderStyle {
+        size_px: 4,
+        color: [1.0, 0.0, 0.0, 1.0],
+    }));
+    renderer.map_window();
+    renderer.draw(1.0, (0.0, 0.0), (width, height)).unwrap();
+    renderer.wait_complete();
+
+    let (rendered, _) =
+        x11rb::image::Image::get(&connection, window, 0, 0, width as u16, height as u16).unwrap();
+    let pixel = |x: u16, y: u16| rendered.get_pixel(x, y) & 0x00ff_ffff;
+    assert_eq!(pixel(1, 1), 0xff_00_00, "top left ring pixel");
+    assert_eq!(pixel(4, 4), 0x40_40_40, "first pixel inside the ring");
+    assert_eq!(
+        pixel(width as u16 / 2, height as u16 / 2),
+        0x40_40_40,
+        "centre"
+    );
+}

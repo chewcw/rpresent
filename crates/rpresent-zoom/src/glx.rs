@@ -511,12 +511,45 @@ impl GlxRenderer {
             gl.uniform_1_f32(Some(u_scale), scale as f32);
 
             gl.draw_arrays(glow::TRIANGLES, 0, 6);
+            self.draw_border(gl, viewport)?;
 
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_vertex_array(None);
             gl.use_program(None);
 
             glx::glXSwapBuffers(self.display, self.window);
+        }
+
+        Ok(())
+    }
+
+    /// Draws the frame in screen pixels, so its thickness stays the same however
+    /// far the image is magnified.
+    fn draw_border(&self, gl: &glow::Context, viewport: (u32, u32)) -> Result<(), OverlayError> {
+        let (Some(border), Some(program), Some(uniforms)) = (
+            self.border,
+            self.border_program,
+            self.border_uniforms.as_ref(),
+        ) else {
+            return Ok(());
+        };
+        let (u_viewport, u_size, u_color) = uniforms;
+
+        unsafe {
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            gl.use_program(Some(program));
+            gl.uniform_2_f32(Some(u_viewport), viewport.0 as f32, viewport.1 as f32);
+            gl.uniform_1_f32(Some(u_size), border.size_px as f32);
+            gl.uniform_4_f32(
+                Some(u_color),
+                border.color[0],
+                border.color[1],
+                border.color[2],
+                border.color[3],
+            );
+            gl.draw_arrays(glow::TRIANGLES, 0, 6);
+            gl.disable(glow::BLEND);
         }
 
         Ok(())
