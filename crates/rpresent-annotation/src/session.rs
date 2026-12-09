@@ -143,6 +143,7 @@ pub struct Session {
     text_sizes: Vec<u32>,
     text_size_index: usize,
     document: Document,
+    clear_on_exit: bool,
     shortcuts: ShortcutDispatcher,
     pub(crate) text_system: TextSystem,
     selection: Option<ObjectId>,
@@ -194,6 +195,7 @@ impl Session {
             text_sizes: config.text_sizes_px.clone(),
             text_size_index,
             document: Document::new(config.history_depth),
+            clear_on_exit: config.clear_on_exit,
             shortcuts: ShortcutDispatcher::new(bindings),
             text_system: TextSystem::new(),
             selection: None,
@@ -304,6 +306,9 @@ impl Session {
                 self.editing_requested = true;
             }
             AnnotationCommand::Off => {
+                if self.editing_requested {
+                    self.clear_on_leave();
+                }
                 self.mark_selection();
                 self.cancel();
                 self.selection = None;
@@ -318,11 +323,7 @@ impl Session {
                 self.editing_requested = !self.editing_requested;
             }
             AnnotationCommand::Clear => {
-                self.mark_all();
-                self.mark_selection();
-                self.cancel();
-                self.selection = None;
-                self.document.clear();
+                self.clear_document();
             }
             AnnotationCommand::Undo => {
                 self.mark_all();
@@ -491,6 +492,22 @@ impl Session {
         self.text_edit = None;
         self.clear_pastes();
         self.last_click = None;
+    }
+
+    /// Clear the committed drawings when the configuration asks for it on exit.
+    fn clear_on_leave(&mut self) {
+        if self.clear_on_exit {
+            self.clear_document();
+        }
+    }
+
+    /// Remove every committed object as one undoable change.
+    fn clear_document(&mut self) {
+        self.mark_all();
+        self.mark_selection();
+        self.cancel();
+        self.selection = None;
+        self.document.clear();
     }
 
     pub fn key(&mut self, epoch: u64, input: KeyInput) {
@@ -1486,6 +1503,35 @@ mod tests {
         session.command(AnnotationCommand::On).unwrap();
         session.ownership(Some(1));
         session
+    }
+
+    fn clearing_config() -> AnnotationConfig {
+        AnnotationConfig {
+            clear_on_exit: true,
+            ..AnnotationConfig::default()
+        }
+    }
+
+    fn clearing_session() -> Session {
+        let mut session =
+            Session::new(&clearing_config(), &crate::session::default_bindings()).unwrap();
+        session.command(AnnotationCommand::On).unwrap();
+        session.ownership(Some(1));
+        session
+    }
+
+    #[test]
+    fn off_clears_the_drawings_when_configured() {
+        let mut session = clearing_session();
+        drag(&mut session, Point { x: 0, y: 0 }, Point { x: 50, y: 0 });
+        drag(&mut session, Point { x: 0, y: 10 }, Point { x: 50, y: 10 });
+        assert_eq!(session.document().objects().len(), 2);
+
+        session.command(AnnotationCommand::Off).unwrap();
+
+        assert!(!session.status().editing_requested);
+        assert!(!session.status().has_content);
+        assert!(session.document().objects().is_empty());
     }
 
     fn pointer(session: &mut Session, input: PointerInput) {
