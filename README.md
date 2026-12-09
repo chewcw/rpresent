@@ -244,6 +244,8 @@ Undo, redo, Delete, and Clear operate on the annotation document. `Ctrl+z` undoe
 
 Finished artwork remains visible and click-through after editing stops. It is kept only for the current daemon session. Disk persistence, IME input, automatic text wrapping, and partial-stroke erasing are not implemented.
 
+Set `clear_on_exit = true` in the `[annotation]` section to clear the drawings when editing stops. The clear is one undo step, so `Ctrl+z` after re-entering editing restores them.
+
 Set a color from the command line by quoting the value so the shell preserves `#`:
 
 ```bash

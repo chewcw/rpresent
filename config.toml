@@ -48,6 +48,7 @@ text_sizes_px = [
 ]
 text_size_px = 24
 history_depth = 64
+clear_on_exit = false
 
 [zoom]
 enabled_on_start = false
