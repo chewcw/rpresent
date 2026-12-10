@@ -1,4 +1,3 @@
-// crates/rpresent/tests/command.rs
 use std::str::FromStr;
 
 use rpresent::command::{
