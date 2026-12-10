@@ -46,3 +46,26 @@ pub fn parse_rgb(text: &str) -> Result<Rgb, AnnotationCommandParseError> {
         |start: usize| u8::from_str_radix(&digits[start..start + 2], 16).map_err(|_| invalid());
     Ok([channel(0)?, channel(2)?, channel(4)?])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forward_step_increments_and_wraps_past_the_last_item() {
+        assert_eq!(cycle_index(0, 3, true), 1);
+        assert_eq!(cycle_index(2, 3, true), 0);
+    }
+
+    #[test]
+    fn backward_step_decrements_and_wraps_before_the_first_item() {
+        assert_eq!(cycle_index(1, 3, false), 0);
+        assert_eq!(cycle_index(0, 3, false), 2);
+    }
+
+    #[test]
+    fn a_single_item_stays_at_index_zero_in_both_directions() {
+        assert_eq!(cycle_index(0, 1, true), 0);
+        assert_eq!(cycle_index(0, 1, false), 0);
+    }
+}
