@@ -597,8 +597,8 @@ impl Session {
                 self.set_tool(AnnotationTool::Text);
                 Ok(())
             }
-            ShortcutAction::ColorNext => self.apply_command(AnnotationCommand::Color(Preset::Next)),
-            ShortcutAction::ColorPrev => self.apply_command(AnnotationCommand::Color(Preset::Prev)),
+            ShortcutAction::ColorNext => self.cycle_colour_shortcut(true),
+            ShortcutAction::ColorPrev => self.cycle_colour_shortcut(false),
             ShortcutAction::WidthPrev => self.apply_command(AnnotationCommand::Width(Preset::Prev)),
             ShortcutAction::WidthNext => self.apply_command(AnnotationCommand::Width(Preset::Next)),
             ShortcutAction::TextSizePrev => {
@@ -611,6 +611,40 @@ impl Session {
             | ShortcutAction::AnnotationToggle
             | ShortcutAction::ZoomToggle => Err(format!("{action:?} is not an annotation action")),
         }
+    }
+
+    fn cycle_colour_shortcut(&mut self, forward: bool) -> Result<(), String> {
+        if self.selection.is_none() {
+            let preset = if forward { Preset::Next } else { Preset::Prev };
+            return self.apply_command(AnnotationCommand::Color(preset));
+        }
+        self.recolour_selected(forward);
+        Ok(())
+    }
+
+    fn recolour_selected(&mut self, forward: bool) {
+        let Some(id) = self.selection else {
+            return;
+        };
+        let Some(object) = self
+            .document
+            .objects()
+            .iter()
+            .find(|object| object.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(index) = self.colors.iter().position(|color| *color == object.color) else {
+            return;
+        };
+        let next_index = cycle_index(index, self.colors.len(), forward);
+        self.mark_selection();
+        self.cancel_transient();
+        self.document
+            .replace(id, object.origin, self.colors[next_index], object.data);
+        self.color_index = next_index;
+        self.mark_selection();
     }
 
     fn escape(&mut self) {
@@ -2578,6 +2612,81 @@ mod tests {
         assert_ne!(next, start);
         press(&mut session, "C");
         assert_eq!(session.color(), start);
+    }
+
+    fn selected_rect(session: &mut Session) {
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Rect))
+            .unwrap();
+        drag(session, Point { x: 0, y: 0 }, Point { x: 50, y: 50 });
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Select))
+            .unwrap();
+        click(session, Point { x: 25, y: 0 }, Duration::from_millis(500));
+        assert!(session.selection().is_some());
+    }
+
+    #[test]
+    fn colour_shortcuts_recolour_the_selected_object() {
+        let mut session = ready_session();
+        selected_rect(&mut session);
+        let before = session.document().objects()[0].clone();
+        session
+            .command(AnnotationCommand::Color(Preset::Value([255, 255, 0])))
+            .unwrap();
+        press(&mut session, "c");
+        let object = &session.document().objects()[0];
+        assert_eq!(object.color, [255, 255, 0]);
+        assert_eq!(object.id, before.id);
+        assert_eq!(object.origin, before.origin);
+        assert_eq!(object.data, before.data);
+        assert_eq!(session.selection(), Some(before.id));
+        press(&mut session, "c");
+        assert_eq!(session.document().objects()[0].color, [0, 255, 0]);
+        assert_eq!(session.color(), [0, 255, 0]);
+        press(&mut session, "C");
+        assert_eq!(session.document().objects()[0].color, [255, 255, 0]);
+        assert_eq!(session.color(), [255, 255, 0]);
+    }
+
+    #[test]
+    fn colour_shortcuts_wrap_the_selected_object_at_palette_ends() {
+        let mut session = ready_session();
+        selected_rect(&mut session);
+        press(&mut session, "C");
+        assert_eq!(session.document().objects()[0].color, [0, 0, 0]);
+        press(&mut session, "c");
+        assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
+        assert!(session.selection().is_some());
+    }
+
+    #[test]
+    fn undo_and_redo_restore_the_selected_objects_colour() {
+        let mut session = ready_session();
+        selected_rect(&mut session);
+        press(&mut session, "c");
+        assert_eq!(session.document().objects()[0].color, [255, 255, 0]);
+        session.command(AnnotationCommand::Undo).unwrap();
+        assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
+        session.command(AnnotationCommand::Redo).unwrap();
+        assert_eq!(session.document().objects()[0].color, [255, 255, 0]);
+    }
+
+    #[test]
+    fn colour_tap_with_one_colour_palette_records_no_history() {
+        let config = AnnotationConfig {
+            colors: vec!["#FF0000".to_owned()],
+            color: "#FF0000".to_owned(),
+            ..AnnotationConfig::default()
+        };
+        let mut session = Session::new(&config, &default_bindings()).unwrap();
+        session.command(AnnotationCommand::On).unwrap();
+        session.ownership(Some(1));
+        selected_rect(&mut session);
+        press(&mut session, "c");
+        assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
+        session.command(AnnotationCommand::Undo).unwrap();
+        assert!(session.document().objects().is_empty());
     }
 
     #[test]
