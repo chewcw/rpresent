@@ -1043,6 +1043,7 @@ impl Session {
             }
             Some(Gesture::Move {
                 grabbed,
+                ids,
                 start,
                 moved,
                 ..
@@ -1054,7 +1055,9 @@ impl Session {
                 let dragged =
                     moved || delta.x.abs() > DRAG_THRESHOLD_PX || delta.y.abs() > DRAG_THRESHOLD_PX;
                 if dragged {
-                    self.document.move_by(grabbed, delta);
+                    let id_list: Vec<ObjectId> = ids.iter().copied().collect();
+                    self.document.move_by_ids(&id_list, delta);
+                    self.selection = ids;
                 } else {
                     self.select_only(grabbed);
                 }
@@ -1386,22 +1389,23 @@ impl Session {
                 &arrow_outline(end, self.width_px()),
                 self.width_px(),
             )),
-            Some(Gesture::Move {
-                grabbed: id,
-                offset,
-                ..
-            }) => {
-                let object = self
+            Some(Gesture::Move { ids, offset, .. }) => {
+                let moving: Vec<Object> = self
                     .document
                     .objects()
                     .iter()
-                    .find(|object| object.id == id)
-                    .cloned();
-                object.map(|mut object| {
-                    object.origin.x += offset.x;
-                    object.origin.y += offset.y;
-                    crate::render::object_paint_bounds(&mut self.text_system, &object)
-                })
+                    .filter(|object| ids.contains(&object.id))
+                    .cloned()
+                    .collect();
+                moving
+                    .iter()
+                    .map(|object| {
+                        let mut shifted = object.clone();
+                        shifted.origin.x += offset.x;
+                        shifted.origin.y += offset.y;
+                        crate::render::object_paint_bounds(&mut self.text_system, &shifted)
+                    })
+                    .reduce(|left, right| left.union(&right))
             }
             Some(Gesture::Box {
                 start,
@@ -3811,5 +3815,188 @@ mod tests {
         click(&mut session, at, Duration::from_millis(1200));
         assert!(session.status().text_editing);
         assert_eq!(selected_ids(&session), vec![text_id]);
+    }
+
+    fn drag_at(session: &mut Session, from: Point, to: Point, at_ms: u64) {
+        pointer(
+            session,
+            PointerInput::Down {
+                root: from,
+                time: Duration::from_millis(at_ms),
+                modifiers: Modifiers::default(),
+            },
+        );
+        pointer(
+            session,
+            PointerInput::Move {
+                root: to,
+                time: Duration::from_millis(at_ms + 10),
+                modifiers: Modifiers::default(),
+            },
+        );
+        pointer(
+            session,
+            PointerInput::Up {
+                root: to,
+                time: Duration::from_millis(at_ms + 20),
+                modifiers: Modifiers::default(),
+            },
+        );
+    }
+
+    #[test]
+    fn member_drag_moves_whole_group_on_release_and_keeps_selection() {
+        let (mut session, ids) = three_shape_session();
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 200, y: 90 },
+        );
+        pointer(
+            &mut session,
+            PointerInput::Down {
+                root: Point { x: 50, y: 20 },
+                time: Duration::from_millis(1000),
+                modifiers: Modifiers::default(),
+            },
+        );
+        pointer(
+            &mut session,
+            PointerInput::Move {
+                root: Point { x: 70, y: 35 },
+                time: Duration::from_millis(1010),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 20, y: 20 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 120, y: 20 }
+        );
+        pointer(
+            &mut session,
+            PointerInput::Up {
+                root: Point { x: 70, y: 35 },
+                time: Duration::from_millis(1020),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 40, y: 35 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 140, y: 35 }
+        );
+        assert_eq!(
+            session.document().objects()[2].origin,
+            Point { x: 300, y: 300 }
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn drag_on_unselected_shape_moves_it_alone() {
+        let (mut session, ids) = three_shape_session();
+        click(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(1000),
+        );
+        drag_at(
+            &mut session,
+            Point { x: 150, y: 20 },
+            Point { x: 170, y: 45 },
+            2000,
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 20, y: 20 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 140, y: 45 }
+        );
+        assert_eq!(selected_ids(&session), vec![ids[1]]);
+    }
+
+    #[test]
+    fn cancelled_group_move_keeps_origins_and_group() {
+        let (mut session, ids) = three_shape_session();
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 200, y: 90 },
+        );
+        pointer(
+            &mut session,
+            PointerInput::Down {
+                root: Point { x: 50, y: 20 },
+                time: Duration::from_millis(1000),
+                modifiers: Modifiers::default(),
+            },
+        );
+        pointer(
+            &mut session,
+            PointerInput::Move {
+                root: Point { x: 80, y: 20 },
+                time: Duration::from_millis(1010),
+                modifiers: Modifiers::default(),
+            },
+        );
+        key(&mut session, Key::Esc, None, Modifiers::default());
+        pointer(
+            &mut session,
+            PointerInput::Up {
+                root: Point { x: 80, y: 20 },
+                time: Duration::from_millis(1020),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 20, y: 20 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 120, y: 20 }
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        key(&mut session, Key::Esc, None, Modifiers::default());
+        assert!(session.selection().is_empty());
+    }
+
+    #[test]
+    fn group_move_moves_text_label_with_group() {
+        let (mut session, ids) = three_shape_session();
+        let text_id = add_text_label(&mut session);
+        let text_before = session.document().objects()[3].origin;
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 220, y: 170 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1], text_id]);
+        drag_at(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Point { x: 60, y: 30 },
+            1000,
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 30, y: 30 }
+        );
+        assert_eq!(
+            session.document().objects()[3].origin,
+            Point {
+                x: text_before.x + 10,
+                y: text_before.y + 10
+            }
+        );
     }
 }
