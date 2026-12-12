@@ -256,6 +256,10 @@ impl Session {
         self.eraser_diameter_px
     }
 
+    pub(crate) fn pointer_point(&self) -> Option<Point> {
+        self.pointer_point
+    }
+
     pub fn text_size_px(&self) -> u32 {
         self.text_sizes[self.text_size_index]
     }
@@ -265,6 +269,7 @@ impl Session {
         if self.tool != AnnotationTool::Eraser {
             return;
         }
+        self.mark_transient();
         if delta > 0.0 {
             self.eraser_diameter_px =
                 (self.eraser_diameter_px + ERASER_DIAMETER_STEP_PX).min(MAX_ERASER_DIAMETER_PX);
@@ -274,6 +279,7 @@ impl Session {
                 .saturating_sub(ERASER_DIAMETER_STEP_PX)
                 .max(MIN_ERASER_DIAMETER_PX);
         }
+        self.mark_transient();
     }
 
     /// Read-only view of the authoritative drawing settings and action
@@ -384,6 +390,7 @@ impl Session {
             AnnotationCommand::Tool(tool) => {
                 self.cancel_transient();
                 self.tool = tool;
+                self.mark_transient();
             }
             AnnotationCommand::Color(preset) => {
                 let (_, index) = resolve_preset(preset, &self.colors, self.color_index)?;
@@ -461,6 +468,7 @@ impl Session {
         self.mark_edited_object();
         self.mark_transient();
         self.gesture = None;
+        self.pointer_point = None;
         self.text_edit = None;
         self.clear_pastes();
         self.last_click = None;
@@ -694,6 +702,7 @@ impl Session {
         if self.tool != tool {
             self.cancel_transient();
             self.tool = tool;
+            self.mark_transient();
         }
     }
 
@@ -835,6 +844,7 @@ impl Session {
     fn pointer_down(&mut self, root: Point, time: Duration) {
         self.mark_transient();
         self.mark_selection();
+        self.pointer_point = Some(root);
         match self.tool {
             AnnotationTool::Pen => {
                 self.gesture = Some(Gesture::Pen {
@@ -879,6 +889,7 @@ impl Session {
 
     fn pointer_move(&mut self, root: Point, modifiers: Modifiers) {
         self.mark_transient();
+        self.pointer_point = Some(root);
         match &mut self.gesture {
             Some(Gesture::Pen { origin, points }) => {
                 let local = Point {
@@ -959,6 +970,7 @@ impl Session {
     fn pointer_up(&mut self, root: Point, modifiers: Modifiers) {
         self.mark_transient();
         self.mark_selection();
+        self.pointer_point = Some(root);
         match self.gesture.take() {
             Some(Gesture::Pen { origin, mut points }) => {
                 let local = Point {
@@ -1384,7 +1396,27 @@ impl Session {
             (Some(left), Some(right)) => Some(left.union(&right)),
             (left, right) => left.or(right),
         };
+        if self.tool == AnnotationTool::Eraser
+            && let Some(centre) = self.pointer_point
+        {
+            let circle = self.eraser_circle_bounds(centre);
+            bounds = Some(match bounds {
+                Some(existing) => existing.union(&circle),
+                None => circle,
+            });
+        }
         bounds
+    }
+
+    fn eraser_circle_bounds(&self, centre: Point) -> Rect {
+        let radius = (self.eraser_diameter_px / 2) as i32;
+        Rect {
+            x: centre.x - radius,
+            y: centre.y - radius,
+            width: (radius as u32) * 2,
+            height: (radius as u32) * 2,
+        }
+        .padded(1)
     }
 
     fn mark_transient(&mut self) {
@@ -1643,6 +1675,58 @@ mod tests {
     }
 
     #[test]
+    fn canvas_hover_sets_the_pointer_point_and_marks_circle_damage() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Eraser))
+            .unwrap();
+        session.take_damage();
+
+        hover(&mut session, 50, 50);
+
+        assert_eq!(session.pointer_point(), Some(Point { x: 50, y: 50 }));
+        assert_eq!(
+            session.take_damage().map(|r| (r.x, r.y, r.width, r.height)),
+            Some((39, 39, 22, 22))
+        );
+    }
+
+    #[test]
+    fn tool_switches_and_wheel_steps_mark_circle_damage_and_cancel_clears_the_point() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Eraser))
+            .unwrap();
+        hover(&mut session, 50, 50);
+        session.take_damage();
+
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Pen))
+            .unwrap();
+        assert_eq!(
+            session.take_damage().map(|r| (r.x, r.y, r.width, r.height)),
+            Some((39, 39, 22, 22))
+        );
+
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Eraser))
+            .unwrap();
+        assert_eq!(
+            session.take_damage().map(|r| (r.x, r.y, r.width, r.height)),
+            Some((39, 39, 22, 22))
+        );
+
+        session.wheel(1.0, Point { x: 50, y: 50 });
+        assert_eq!(
+            session.take_damage().map(|r| (r.x, r.y, r.width, r.height)),
+            Some((37, 37, 26, 26))
+        );
+
+        session.cancel();
+        assert_eq!(session.pointer_point(), None);
+    }
+
+    #[test]
     fn off_clears_the_drawings_when_configured() {
         let mut session = clearing_session();
         drag(&mut session, Point { x: 0, y: 0 }, Point { x: 50, y: 0 });
@@ -1715,6 +1799,17 @@ mod tests {
 
     fn pointer(session: &mut Session, input: PointerInput) {
         session.pointer(1, input);
+    }
+
+    fn hover(session: &mut Session, x: i32, y: i32) {
+        pointer(
+            session,
+            PointerInput::Move {
+                root: Point { x, y },
+                time: Duration::from_millis(10),
+                modifiers: Modifiers::default(),
+            },
+        );
     }
 
     fn drag(session: &mut Session, from: Point, to: Point) {
