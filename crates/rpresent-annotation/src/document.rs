@@ -117,6 +117,26 @@ impl Document {
         true
     }
 
+    pub fn move_by_ids(&mut self, ids: &[ObjectId], delta: Point) -> bool {
+        if delta == Point::default() || ids.is_empty() {
+            return false;
+        }
+        let affected: BTreeSet<ObjectId> = ids.iter().copied().collect();
+        let before = reduced_entries(&self.objects, &affected);
+        if before.is_empty() {
+            return false;
+        }
+        for object in &mut self.objects {
+            if affected.contains(&object.id) {
+                object.origin.x += delta.x;
+                object.origin.y += delta.y;
+            }
+        }
+        let after = reduced_entries(&self.objects, &affected);
+        self.history.record(Change { before, after });
+        true
+    }
+
     pub fn replace(&mut self, id: ObjectId, origin: Point, color: Rgb, data: ObjectData) -> bool {
         let Some(index) = self.objects.iter().position(|object| object.id == id) else {
             return false;
@@ -306,6 +326,84 @@ mod tests {
         assert!(document.redo());
         assert_eq!(document.objects().len(), 2);
         assert_eq!(document.objects()[1].id, line);
+    }
+
+    #[test]
+    fn multi_object_move_moves_only_listed_objects_and_undoes_in_one_step() {
+        let mut document = Document::new(8);
+        let first = document.insert(Point { x: 0, y: 0 }, [1, 1, 1], line(Point { x: 10, y: 0 }));
+        let second = document.insert(
+            Point { x: 50, y: 50 },
+            [2, 2, 2],
+            rect(Point { x: 10, y: 10 }),
+        );
+        let third = document.insert(
+            Point { x: 90, y: 90 },
+            [3, 3, 3],
+            line(Point { x: 10, y: 0 }),
+        );
+        let before = document.objects().to_vec();
+
+        assert!(document.move_by_ids(&[first, third], Point { x: 5, y: -5 }));
+
+        let origins: Vec<Point> = document
+            .objects()
+            .iter()
+            .map(|object| object.origin)
+            .collect();
+        assert_eq!(
+            origins,
+            vec![
+                Point { x: 5, y: -5 },
+                Point { x: 50, y: 50 },
+                Point { x: 95, y: 85 },
+            ]
+        );
+        assert_eq!(document.objects()[0].data, before[0].data);
+        assert_eq!(document.objects()[2].data, before[2].data);
+        assert_eq!(
+            document
+                .objects()
+                .iter()
+                .map(|object| object.id)
+                .collect::<Vec<_>>(),
+            vec![first, second, third]
+        );
+
+        assert!(document.undo());
+        let origins: Vec<Point> = document
+            .objects()
+            .iter()
+            .map(|object| object.origin)
+            .collect();
+        assert_eq!(
+            origins,
+            vec![
+                Point { x: 0, y: 0 },
+                Point { x: 50, y: 50 },
+                Point { x: 90, y: 90 },
+            ]
+        );
+        assert!(document.redo());
+        assert_eq!(document.objects()[0].origin, Point { x: 5, y: -5 });
+        assert_eq!(document.objects()[2].origin, Point { x: 95, y: 85 });
+    }
+
+    #[test]
+    fn multi_object_move_no_op_cases_record_no_history() {
+        let mut document = Document::new(8);
+        let id = document.insert(Point { x: 0, y: 0 }, [1, 1, 1], line(Point { x: 10, y: 0 }));
+
+        assert!(!document.move_by_ids(&[id], Point::default()));
+        assert!(!document.move_by_ids(&[], Point { x: 1, y: 1 }));
+        assert!(!document.move_by_ids(&[999], Point { x: 1, y: 1 }));
+
+        assert!(document.move_by_ids(&[id, id], Point { x: 2, y: 2 }));
+        assert_eq!(document.objects()[0].origin, Point { x: 2, y: 2 });
+        assert!(document.undo());
+        assert_eq!(document.objects()[0].origin, Point { x: 0, y: 0 });
+        assert!(document.undo());
+        assert!(document.objects().is_empty());
     }
 
     #[test]

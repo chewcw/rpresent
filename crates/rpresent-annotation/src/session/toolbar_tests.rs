@@ -307,7 +307,7 @@ fn outside_click_closes_an_open_picker_and_keeps_the_selection() {
         },
         1,
     );
-    assert!(session.selection().is_some());
+    assert!(!session.selection().is_empty());
     session
         .command(AnnotationCommand::Tool(AnnotationTool::Text))
         .unwrap();
@@ -317,7 +317,7 @@ fn outside_click_closes_an_open_picker_and_keeps_the_selection() {
     let canvas = canvas_point(&session);
     click(&mut session, canvas, 1);
     assert!(session.toolbar_layout().unwrap().picker.is_none());
-    assert!(session.selection().is_some());
+    assert!(!session.selection().is_empty());
 }
 
 #[test]

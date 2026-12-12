@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use cosmic_text::{Action, Motion};
@@ -121,10 +121,18 @@ pub(crate) enum Gesture {
         end: Point,
     },
     Move {
-        id: ObjectId,
+        grabbed: ObjectId,
+        ids: BTreeSet<ObjectId>,
         start: Point,
         offset: Point,
         moved: bool,
+        shift: bool,
+    },
+    Box {
+        start: Point,
+        current: Point,
+        moved: bool,
+        shift: bool,
     },
     Erase {
         hidden: Vec<ObjectId>,
@@ -156,7 +164,7 @@ pub struct Session {
     clear_on_exit: bool,
     shortcuts: ShortcutDispatcher,
     pub(crate) text_system: TextSystem,
-    selection: Option<ObjectId>,
+    selection: BTreeSet<ObjectId>,
     pub(crate) gesture: Option<Gesture>,
     pub(crate) text_edit: Option<TextEdit>,
     pub(crate) damage: Option<Rect>,
@@ -210,7 +218,7 @@ impl Session {
             clear_on_exit: config.clear_on_exit,
             shortcuts: ShortcutDispatcher::new(bindings),
             text_system: TextSystem::new(),
-            selection: None,
+            selection: BTreeSet::new(),
             gesture: None,
             text_edit: None,
             damage: None,
@@ -236,8 +244,21 @@ impl Session {
         }
     }
 
-    pub fn selection(&self) -> Option<ObjectId> {
-        self.selection
+    pub fn selection(&self) -> &BTreeSet<ObjectId> {
+        &self.selection
+    }
+
+    fn select_only(&mut self, id: ObjectId) {
+        self.selection.clear();
+        self.selection.insert(id);
+    }
+
+    fn sole_selection(&self) -> Option<ObjectId> {
+        if self.selection.len() == 1 {
+            self.selection.iter().next().copied()
+        } else {
+            None
+        }
     }
 
     pub fn tool(&self) -> AnnotationTool {
@@ -297,7 +318,7 @@ impl Session {
             text_sizes: &self.text_sizes,
             can_undo: self.document.can_undo(),
             can_redo: self.document.can_redo(),
-            has_selection: self.selection.is_some(),
+            has_selection: !self.selection.is_empty(),
             has_content: !self.document.objects().is_empty(),
         }
     }
@@ -349,7 +370,7 @@ impl Session {
                 }
                 self.mark_selection();
                 self.cancel();
-                self.selection = None;
+                self.selection.clear();
                 self.editing_requested = false;
             }
             AnnotationCommand::Toggle => {
@@ -357,7 +378,7 @@ impl Session {
                     self.clear_on_leave();
                     self.mark_selection();
                     self.cancel();
-                    self.selection = None;
+                    self.selection.clear();
                 }
                 self.editing_requested = !self.editing_requested;
             }
@@ -368,7 +389,7 @@ impl Session {
                 self.mark_all();
                 self.mark_selection();
                 self.cancel();
-                self.selection = None;
+                self.selection.clear();
                 self.document.undo();
                 self.mark_all();
             }
@@ -376,15 +397,17 @@ impl Session {
                 self.mark_all();
                 self.mark_selection();
                 self.cancel();
-                self.selection = None;
+                self.selection.clear();
                 self.document.redo();
                 self.mark_all();
             }
             AnnotationCommand::Delete => {
                 self.mark_selection();
                 self.cancel();
-                if let Some(id) = self.selection.take() {
-                    self.document.delete(&[id]);
+                let ids: Vec<ObjectId> = self.selection.iter().copied().collect();
+                self.selection.clear();
+                if !ids.is_empty() {
+                    self.document.delete(&ids);
                 }
             }
             AnnotationCommand::Tool(tool) => {
@@ -440,7 +463,11 @@ impl Session {
             return;
         }
         match input {
-            PointerInput::Down { root, time, .. } => self.pointer_down(root, time),
+            PointerInput::Down {
+                root,
+                time,
+                modifiers,
+            } => self.pointer_down(root, time, modifiers),
             PointerInput::Move {
                 root, modifiers, ..
             } => self.pointer_move(root, modifiers),
@@ -547,7 +574,7 @@ impl Session {
         self.mark_all();
         self.mark_selection();
         self.cancel();
-        self.selection = None;
+        self.selection.clear();
         self.document.clear();
     }
 
@@ -654,16 +681,19 @@ impl Session {
     }
 
     fn cycle_colour_shortcut(&mut self, forward: bool) -> Result<(), String> {
-        if self.selection.is_none() {
+        if self.selection.is_empty() {
             let preset = if forward { Preset::Next } else { Preset::Prev };
             return self.apply_command(AnnotationCommand::Color(preset));
+        }
+        if self.selection.len() > 1 {
+            return Ok(());
         }
         self.recolour_selected(forward);
         Ok(())
     }
 
     fn recolour_selected(&mut self, forward: bool) {
-        let Some(id) = self.selection else {
+        let Some(id) = self.sole_selection() else {
             return;
         };
         let Some(object) = self
@@ -690,8 +720,8 @@ impl Session {
     fn escape(&mut self) {
         if self.gesture.is_some() {
             self.gesture = None;
-        } else if self.selection.is_some() {
-            self.selection = None;
+        } else if !self.selection.is_empty() {
+            self.selection.clear();
         } else {
             self.clear_on_leave();
             self.editing_requested = false;
@@ -841,7 +871,7 @@ impl Session {
         true
     }
 
-    fn pointer_down(&mut self, root: Point, time: Duration) {
+    fn pointer_down(&mut self, root: Point, time: Duration, modifiers: Modifiers) {
         self.mark_transient();
         self.mark_selection();
         self.pointer_point = Some(root);
@@ -880,7 +910,7 @@ impl Session {
                 let hidden = self.erase_hits(root, root);
                 self.gesture = Some(Gesture::Erase { hidden, last: root });
             }
-            AnnotationTool::Select => self.select_down(root, time),
+            AnnotationTool::Select => self.select_down(root, time, modifiers),
             AnnotationTool::Text => self.text_down(root, time),
         }
         self.mark_transient();
@@ -929,10 +959,12 @@ impl Session {
                 };
             }
             Some(Gesture::Move {
+                grabbed,
+                ids,
                 start,
                 offset,
                 moved,
-                ..
+                shift,
             }) => {
                 let delta = Point {
                     x: root.x - start.x,
@@ -942,9 +974,26 @@ impl Session {
                     && (delta.x.abs() > DRAG_THRESHOLD_PX || delta.y.abs() > DRAG_THRESHOLD_PX)
                 {
                     *moved = true;
+                    if *shift {
+                        ids.insert(*grabbed);
+                    }
                 }
                 if *moved {
                     *offset = delta;
+                }
+            }
+            Some(Gesture::Box {
+                start,
+                current,
+                moved,
+                ..
+            }) => {
+                *current = root;
+                if !*moved
+                    && ((root.x - start.x).abs() > DRAG_THRESHOLD_PX
+                        || (root.y - start.y).abs() > DRAG_THRESHOLD_PX)
+                {
+                    *moved = true;
                 }
             }
             Some(Gesture::Erase { .. }) => {
@@ -1050,7 +1099,12 @@ impl Session {
                 self.mark_last_object();
             }
             Some(Gesture::Move {
-                id, start, moved, ..
+                grabbed,
+                ids,
+                start,
+                moved,
+                shift,
+                ..
             }) => {
                 let delta = Point {
                     x: root.x - start.x,
@@ -1058,8 +1112,18 @@ impl Session {
                 };
                 let dragged =
                     moved || delta.x.abs() > DRAG_THRESHOLD_PX || delta.y.abs() > DRAG_THRESHOLD_PX;
-                if dragged {
-                    self.document.move_by(id, delta);
+                if shift && !dragged {
+                    if self.selection.contains(&grabbed) {
+                        self.selection.remove(&grabbed);
+                    } else {
+                        self.selection.insert(grabbed);
+                    }
+                } else if dragged {
+                    let id_list: Vec<ObjectId> = ids.iter().copied().collect();
+                    self.document.move_by_ids(&id_list, delta);
+                    self.selection = ids;
+                } else {
+                    self.select_only(grabbed);
                 }
                 self.mark_selection();
             }
@@ -1075,40 +1139,92 @@ impl Session {
                     self.document.delete(&hidden);
                 }
             }
+            Some(Gesture::Box {
+                start,
+                moved,
+                shift,
+                ..
+            }) => {
+                let dragged = moved
+                    || (root.x - start.x).abs() > DRAG_THRESHOLD_PX
+                    || (root.y - start.y).abs() > DRAG_THRESHOLD_PX;
+                if dragged {
+                    let rect = box_rect(start, root);
+                    let text_system = &mut self.text_system;
+                    let hits: Vec<ObjectId> = self
+                        .document
+                        .objects()
+                        .iter()
+                        .filter(|object| object_in_box(text_system, object, rect))
+                        .map(|object| object.id)
+                        .collect();
+                    if shift {
+                        for id in hits {
+                            self.selection.insert(id);
+                        }
+                    } else {
+                        self.selection = hits.iter().copied().collect();
+                    }
+                } else if !shift {
+                    self.selection.clear();
+                }
+                self.mark_selection();
+            }
             None => {}
         }
     }
 
-    fn select_down(&mut self, root: Point, time: Duration) {
+    fn select_down(&mut self, root: Point, time: Duration, modifiers: Modifiers) {
         let Some(id) = self.hit_object(root) else {
-            self.selection = None;
             self.last_click = None;
+            self.gesture = Some(Gesture::Box {
+                start: root,
+                current: root,
+                moved: false,
+                shift: modifiers.shift,
+            });
             return;
         };
-        self.selection = Some(id);
+        if modifiers.shift {
+            self.last_click = None;
+            self.gesture = Some(Gesture::Move {
+                grabbed: id,
+                ids: self.selection.clone(),
+                start: root,
+                offset: Point::default(),
+                moved: false,
+                shift: true,
+            });
+            return;
+        }
+        if !self.selection.contains(&id) {
+            self.select_only(id);
+        }
         let double = self.register_click(id, time, root);
         if double && self.is_text(id) {
             self.open_text(id);
             return;
         }
         self.gesture = Some(Gesture::Move {
-            id,
+            grabbed: id,
+            ids: self.selection.clone(),
             start: root,
             offset: Point::default(),
             moved: false,
+            shift: false,
         });
     }
 
     fn text_down(&mut self, root: Point, time: Duration) {
         if let Some(id) = self.hit_object(root) {
-            self.selection = Some(id);
+            self.select_only(id);
             let double = self.register_click(id, time, root);
             if double && self.is_text(id) {
                 self.open_text(id);
             }
             return;
         }
-        self.selection = None;
+        self.selection.clear();
         self.last_click = None;
         self.start_text_draft(root);
     }
@@ -1175,7 +1291,7 @@ impl Session {
         );
         self.next_draft_id += 1;
         self.gesture = None;
-        self.selection = Some(id);
+        self.select_only(id);
         self.begin_text_edit(TextEdit {
             id: draft.id(),
             object: Some(id),
@@ -1204,15 +1320,15 @@ impl Session {
             Some(id) => {
                 if text.is_empty() {
                     self.document.delete(&[id]);
-                    self.selection = None;
+                    self.selection.clear();
                 } else if self.document.replace(id, edit.origin, edit.color, data) {
-                    self.selection = Some(id);
+                    self.select_only(id);
                 }
             }
             None => {
                 if !text.is_empty() {
                     let id = self.document.insert(edit.origin, edit.color, data);
-                    self.selection = Some(id);
+                    self.select_only(id);
                 }
             }
         }
@@ -1318,17 +1434,19 @@ impl Session {
     }
 
     fn mark_selection(&mut self) {
-        if let Some(id) = self.selection
-            && let Some(object) = self
+        let selected: Vec<ObjectId> = self.selection.iter().copied().collect();
+        for id in selected {
+            if let Some(object) = self
                 .document
                 .objects()
                 .iter()
                 .find(|object| object.id == id)
                 .cloned()
-        {
-            let bounds =
-                crate::render::object_paint_bounds(&mut self.text_system, &object).padded(2);
-            self.mark(bounds);
+            {
+                let bounds =
+                    crate::render::object_paint_bounds(&mut self.text_system, &object).padded(2);
+                self.mark(bounds);
+            }
         }
     }
 
@@ -1359,18 +1477,42 @@ impl Session {
                 &arrow_outline(end, self.width_px()),
                 self.width_px(),
             )),
-            Some(Gesture::Move { id, offset, .. }) => {
-                let object = self
+            Some(Gesture::Move { ids, offset, .. }) => {
+                let moving: Vec<Object> = self
                     .document
                     .objects()
                     .iter()
-                    .find(|object| object.id == id)
-                    .cloned();
-                object.map(|mut object| {
-                    object.origin.x += offset.x;
-                    object.origin.y += offset.y;
-                    crate::render::object_paint_bounds(&mut self.text_system, &object)
-                })
+                    .filter(|object| ids.contains(&object.id))
+                    .cloned()
+                    .collect();
+                moving
+                    .iter()
+                    .map(|object| {
+                        let mut shifted = object.clone();
+                        shifted.origin.x += offset.x;
+                        shifted.origin.y += offset.y;
+                        crate::render::object_paint_bounds(&mut self.text_system, &shifted)
+                    })
+                    .reduce(|left, right| left.union(&right))
+            }
+            Some(Gesture::Box {
+                start,
+                current,
+                moved,
+                ..
+            }) => {
+                if moved {
+                    Some(crate::render::stroke_bounds(
+                        start,
+                        &rect_outline(Point {
+                            x: current.x - start.x,
+                            y: current.y - start.y,
+                        }),
+                        self.width_px(),
+                    ))
+                } else {
+                    None
+                }
             }
             Some(Gesture::Erase { hidden, .. }) => {
                 let objects: Vec<Object> = self
@@ -1544,6 +1686,92 @@ fn object_touched(
             let bounds = text_system.bounds(object);
             segment_rect_distance(start, end, &bounds) <= eraser_radius_px
         }
+    }
+}
+
+fn box_rect(start: Point, current: Point) -> Rect {
+    let x = start.x.min(current.x);
+    let y = start.y.min(current.y);
+    Rect {
+        x,
+        y,
+        width: (start.x.max(current.x) - x) as u32,
+        height: (start.y.max(current.y) - y) as u32,
+    }
+}
+
+fn object_in_box(text_system: &mut TextSystem, object: &Object, rect: Rect) -> bool {
+    fn segment_in_box(start: Point, end: Point, rect: &Rect, tolerance: f64) -> bool {
+        segment_rect_distance(start, end, rect) <= tolerance
+    }
+    match &object.data {
+        ObjectData::Pen { points, width_px } => {
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            if points.len() <= 1 {
+                points
+                    .first()
+                    .map(|point| point_rect_distance(object.point(*point), &rect) <= tolerance)
+                    .unwrap_or(false)
+            } else {
+                points.windows(2).any(|pair| {
+                    segment_in_box(
+                        object.point(pair[0]),
+                        object.point(pair[1]),
+                        &rect,
+                        tolerance,
+                    )
+                })
+            }
+        }
+        ObjectData::Line { end, width_px } => segment_in_box(
+            object.origin,
+            object.point(*end),
+            &rect,
+            *width_px as f64 / 2.0 + HIT_TOLERANCE_PX,
+        ),
+        ObjectData::Rect { end, width_px } => {
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            rect_outline(*end).windows(2).any(|pair| {
+                segment_in_box(
+                    object.point(pair[0]),
+                    object.point(pair[1]),
+                    &rect,
+                    tolerance,
+                )
+            })
+        }
+        ObjectData::Ellipse { end, width_px } => {
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            ellipse_outline(*end).windows(2).any(|pair| {
+                segment_in_box(
+                    object.point(pair[0]),
+                    object.point(pair[1]),
+                    &rect,
+                    tolerance,
+                )
+            })
+        }
+        ObjectData::Arrow { end, width_px } => {
+            let outline = arrow_outline(*end, *width_px);
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            segment_in_box(
+                object.point(outline[0]),
+                object.point(outline[1]),
+                &rect,
+                tolerance,
+            ) || segment_in_box(
+                object.point(outline[0]),
+                object.point(outline[2]),
+                &rect,
+                tolerance,
+            ) || segment_in_box(
+                object.point(outline[0]),
+                object.point(outline[3]),
+                &rect,
+                tolerance,
+            )
+        }
+        ObjectData::Text { .. } => text_system.bounds(object).intersect(&rect).is_some(),
     }
 }
 
@@ -2102,14 +2330,14 @@ mod tests {
             Point { x: 50, y: 50 },
             Duration::from_millis(0),
         );
-        assert_eq!(session.selection(), None, "interior misses");
+        assert!(session.selection().is_empty(), "interior misses");
 
         click(
             &mut session,
             Point { x: 50, y: 20 },
             Duration::from_millis(100),
         );
-        assert!(session.selection().is_some(), "outline hits");
+        assert!(!session.selection().is_empty(), "outline hits");
     }
 
     #[test]
@@ -2733,7 +2961,7 @@ mod tests {
             Point { x: 25, y: 0 },
             Duration::from_millis(500),
         );
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
         session.command(AnnotationCommand::Delete).unwrap();
         assert!(session.document().objects().is_empty());
         session.command(AnnotationCommand::Undo).unwrap();
@@ -2869,7 +3097,7 @@ mod tests {
             .command(AnnotationCommand::Tool(AnnotationTool::Select))
             .unwrap();
         click(session, Point { x: 25, y: 0 }, Duration::from_millis(500));
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
     }
 
     #[test]
@@ -2886,7 +3114,8 @@ mod tests {
         assert_eq!(object.id, before.id);
         assert_eq!(object.origin, before.origin);
         assert_eq!(object.data, before.data);
-        assert_eq!(session.selection(), Some(before.id));
+        assert_eq!(session.selection().len(), 1);
+        assert!(session.selection().contains(&before.id));
         press(&mut session, "c");
         assert_eq!(session.document().objects()[0].color, [0, 255, 0]);
         assert_eq!(session.color(), [0, 255, 0]);
@@ -2903,7 +3132,7 @@ mod tests {
         assert_eq!(session.document().objects()[0].color, [0, 0, 0]);
         press(&mut session, "c");
         assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
     }
 
     #[test]
@@ -2997,7 +3226,7 @@ mod tests {
             Point { x: 25, y: 0 },
             Duration::from_millis(500),
         );
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
         press(&mut session, "Delete");
         assert_eq!(session.document().objects().len(), 1);
         press(&mut session, "Ctrl+F9");
@@ -3215,13 +3444,13 @@ mod tests {
             Point { x: 50, y: 40 },
             Duration::from_millis(100),
         );
-        assert!(session.selection().is_none());
+        assert!(session.selection().is_empty());
         click(
             &mut session,
             Point { x: 50, y: 20 },
             Duration::from_millis(300),
         );
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
     }
 
     #[test]
@@ -3243,13 +3472,13 @@ mod tests {
             Point { x: 20, y: 40 },
             Duration::from_millis(100),
         );
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
         click(
             &mut session,
             Point { x: 40, y: 40 },
             Duration::from_millis(300),
         );
-        assert!(session.selection().is_none());
+        assert!(session.selection().is_empty());
     }
 
     #[test]
@@ -3300,6 +3529,208 @@ mod tests {
         assert_eq!(
             session.document().objects()[0].origin,
             Point { x: 25, y: 25 }
+        );
+    }
+
+    #[test]
+    fn predicate_counts_rect_and_line_segments_touching_the_box() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Rect))
+            .unwrap();
+        drag(&mut session, Point { x: 20, y: 20 }, Point { x: 80, y: 80 });
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Line))
+            .unwrap();
+        drag(
+            &mut session,
+            Point { x: 120, y: 20 },
+            Point { x: 180, y: 20 },
+        );
+        let rect = session.document().objects()[0].clone();
+        let line = session.document().objects()[1].clone();
+
+        assert!(object_in_box(
+            &mut session.text_system,
+            &rect,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 50,
+                height: 50
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &rect,
+            Rect {
+                x: 100,
+                y: 20,
+                width: 40,
+                height: 40
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &rect,
+            Rect {
+                x: 35,
+                y: 35,
+                width: 10,
+                height: 10
+            }
+        ));
+        assert!(object_in_box(
+            &mut session.text_system,
+            &line,
+            Rect {
+                x: 100,
+                y: 10,
+                width: 100,
+                height: 20
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &line,
+            Rect {
+                x: 100,
+                y: 0,
+                width: 100,
+                height: 10
+            }
+        ));
+    }
+
+    #[test]
+    fn predicate_counts_pen_and_arrow_segments_touching_the_box() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Pen))
+            .unwrap();
+        drag(&mut session, Point { x: 10, y: 90 }, Point { x: 60, y: 90 });
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Arrow))
+            .unwrap();
+        drag(
+            &mut session,
+            Point { x: 120, y: 90 },
+            Point { x: 160, y: 90 },
+        );
+        let pen = session.document().objects()[0].clone();
+        let arrow = session.document().objects()[1].clone();
+
+        assert!(object_in_box(
+            &mut session.text_system,
+            &pen,
+            Rect {
+                x: 0,
+                y: 80,
+                width: 100,
+                height: 20
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &pen,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 20
+            }
+        ));
+        assert!(object_in_box(
+            &mut session.text_system,
+            &arrow,
+            Rect {
+                x: 150,
+                y: 80,
+                width: 30,
+                height: 20
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &arrow,
+            Rect {
+                x: 120,
+                y: 110,
+                width: 30,
+                height: 20
+            }
+        ));
+    }
+
+    #[test]
+    fn predicate_counts_ellipse_outline_and_text_bounds() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Ellipse))
+            .unwrap();
+        drag(
+            &mut session,
+            Point { x: 20, y: 120 },
+            Point { x: 80, y: 160 },
+        );
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Text))
+            .unwrap();
+        click(&mut session, Point { x: 20, y: 200 }, Duration::ZERO);
+        type_text(&mut session, "label");
+        press_enter(&mut session);
+        let ellipse = session.document().objects()[0].clone();
+        let text = session.document().objects()[1].clone();
+        let bounds = text_bounds(&mut session, text.id);
+
+        assert!(object_in_box(
+            &mut session.text_system,
+            &ellipse,
+            Rect {
+                x: 30,
+                y: 110,
+                width: 20,
+                height: 20
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &ellipse,
+            Rect {
+                x: 40,
+                y: 130,
+                width: 10,
+                height: 10
+            }
+        ));
+        assert!(object_in_box(&mut session.text_system, &text, bounds));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &text,
+            Rect {
+                x: bounds.right() + 20,
+                y: bounds.y,
+                width: 10,
+                height: 10
+            }
+        ));
+    }
+
+    #[test]
+    fn box_rect_normalizes_any_drag_direction() {
+        let expected = Rect {
+            x: 10,
+            y: 10,
+            width: 190,
+            height: 80,
+        };
+        assert_eq!(
+            box_rect(Point { x: 200, y: 90 }, Point { x: 10, y: 10 }),
+            expected
+        );
+        assert_eq!(
+            box_rect(Point { x: 10, y: 10 }, Point { x: 200, y: 90 }),
+            expected
         );
     }
 
@@ -3389,14 +3820,14 @@ mod tests {
             Point { x: 50, y: 50 },
             Duration::from_millis(100),
         );
-        assert!(session.selection().is_some(), "shaft");
+        assert!(!session.selection().is_empty(), "shaft");
 
         click(
             &mut session,
             Point { x: 30, y: 40 },
             Duration::from_millis(300),
         );
-        assert!(session.selection().is_none(), "open V");
+        assert!(session.selection().is_empty(), "open V");
 
         let arrow = session.document().objects()[0].clone();
         let [_, _, barb_a, _] = arrow_outline(Point { x: 60, y: 0 }, session.width_px());
@@ -3405,7 +3836,7 @@ mod tests {
             arrow.point(barb_a),
             Duration::from_millis(500),
         );
-        assert!(session.selection().is_some(), "barb");
+        assert!(!session.selection().is_empty(), "barb");
     }
 
     #[test]
@@ -3469,5 +3900,654 @@ mod tests {
             Modifiers::default(),
         );
         assert_eq!(session.tool(), AnnotationTool::Arrow);
+    }
+
+    fn selected_ids(session: &Session) -> Vec<ObjectId> {
+        session.selection().iter().copied().collect()
+    }
+
+    fn three_shape_session() -> (Session, [ObjectId; 3]) {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Rect))
+            .unwrap();
+        drag(&mut session, Point { x: 20, y: 20 }, Point { x: 80, y: 80 });
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Line))
+            .unwrap();
+        drag(
+            &mut session,
+            Point { x: 120, y: 20 },
+            Point { x: 180, y: 20 },
+        );
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Ellipse))
+            .unwrap();
+        drag(
+            &mut session,
+            Point { x: 300, y: 300 },
+            Point { x: 340, y: 340 },
+        );
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Select))
+            .unwrap();
+        let ids: Vec<ObjectId> = session
+            .document()
+            .objects()
+            .iter()
+            .map(|object| object.id)
+            .collect();
+        (session, [ids[0], ids[1], ids[2]])
+    }
+
+    #[test]
+    fn box_drag_selects_counted_shapes_in_any_direction() {
+        let (mut session, ids) = three_shape_session();
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 200, y: 90 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        drag(
+            &mut session,
+            Point { x: 200, y: 90 },
+            Point { x: 10, y: 10 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn box_drag_counts_partly_covered_shape_and_replaces_selection() {
+        let (mut session, ids) = three_shape_session();
+        drag(&mut session, Point { x: 0, y: 0 }, Point { x: 50, y: 50 });
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        drag(
+            &mut session,
+            Point { x: 290, y: 290 },
+            Point { x: 350, y: 350 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[2]]);
+    }
+
+    #[test]
+    fn box_drag_keeps_old_selection_until_release_and_escape_cancels_it() {
+        let (mut session, ids) = three_shape_session();
+        click(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(1000),
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        pointer(
+            &mut session,
+            PointerInput::Down {
+                root: Point { x: 10, y: 110 },
+                time: Duration::from_millis(2000),
+                modifiers: Modifiers::default(),
+            },
+        );
+        pointer(
+            &mut session,
+            PointerInput::Move {
+                root: Point { x: 100, y: 160 },
+                time: Duration::from_millis(2010),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(
+            selected_ids(&session),
+            vec![ids[0]],
+            "selection unchanged during box drag"
+        );
+        key(&mut session, Key::Esc, None, Modifiers::default());
+        pointer(
+            &mut session,
+            PointerInput::Up {
+                root: Point { x: 100, y: 160 },
+                time: Duration::from_millis(2020),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        drag(
+            &mut session,
+            Point { x: 10, y: 110 },
+            Point { x: 100, y: 160 },
+        );
+        assert!(session.selection().is_empty());
+    }
+
+    fn add_text_label(session: &mut Session) -> ObjectId {
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Text))
+            .unwrap();
+        click(session, Point { x: 20, y: 120 }, Duration::ZERO);
+        type_text(session, "label");
+        press_enter(session);
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Select))
+            .unwrap();
+        session
+            .document()
+            .objects()
+            .last()
+            .expect("text label inserted")
+            .id
+    }
+
+    #[test]
+    fn member_press_keeps_group_until_release_then_click_collapses() {
+        let (mut session, ids) = three_shape_session();
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 200, y: 90 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        pointer(
+            &mut session,
+            PointerInput::Down {
+                root: Point { x: 50, y: 20 },
+                time: Duration::from_millis(1000),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(
+            selected_ids(&session),
+            vec![ids[0], ids[1]],
+            "group kept at press"
+        );
+        pointer(
+            &mut session,
+            PointerInput::Up {
+                root: Point { x: 50, y: 20 },
+                time: Duration::from_millis(1010),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+    }
+
+    #[test]
+    fn single_clicks_still_pick_one_shape_and_empty_click_clears() {
+        let (mut session, ids) = three_shape_session();
+        click(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(1000),
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        click(
+            &mut session,
+            Point { x: 150, y: 20 },
+            Duration::from_millis(2000),
+        );
+        assert_eq!(selected_ids(&session), vec![ids[1]]);
+        click(
+            &mut session,
+            Point { x: 400, y: 400 },
+            Duration::from_millis(3000),
+        );
+        assert!(session.selection().is_empty());
+    }
+
+    #[test]
+    fn double_click_on_grouped_text_opens_that_text_alone() {
+        let (mut session, ids) = three_shape_session();
+        let text_id = add_text_label(&mut session);
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 220, y: 170 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1], text_id]);
+        let bounds = text_bounds(&mut session, text_id);
+        let at = Point {
+            x: bounds.x + 2,
+            y: bounds.y + 2,
+        };
+        click(&mut session, at, Duration::from_millis(1000));
+        click(&mut session, at, Duration::from_millis(1200));
+        assert!(session.status().text_editing);
+        assert_eq!(selected_ids(&session), vec![text_id]);
+    }
+
+    fn drag_at(session: &mut Session, from: Point, to: Point, at_ms: u64) {
+        pointer(
+            session,
+            PointerInput::Down {
+                root: from,
+                time: Duration::from_millis(at_ms),
+                modifiers: Modifiers::default(),
+            },
+        );
+        pointer(
+            session,
+            PointerInput::Move {
+                root: to,
+                time: Duration::from_millis(at_ms + 10),
+                modifiers: Modifiers::default(),
+            },
+        );
+        pointer(
+            session,
+            PointerInput::Up {
+                root: to,
+                time: Duration::from_millis(at_ms + 20),
+                modifiers: Modifiers::default(),
+            },
+        );
+    }
+
+    #[test]
+    fn member_drag_moves_whole_group_on_release_and_keeps_selection() {
+        let (mut session, ids) = three_shape_session();
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 200, y: 90 },
+        );
+        pointer(
+            &mut session,
+            PointerInput::Down {
+                root: Point { x: 50, y: 20 },
+                time: Duration::from_millis(1000),
+                modifiers: Modifiers::default(),
+            },
+        );
+        pointer(
+            &mut session,
+            PointerInput::Move {
+                root: Point { x: 70, y: 35 },
+                time: Duration::from_millis(1010),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 20, y: 20 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 120, y: 20 }
+        );
+        pointer(
+            &mut session,
+            PointerInput::Up {
+                root: Point { x: 70, y: 35 },
+                time: Duration::from_millis(1020),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 40, y: 35 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 140, y: 35 }
+        );
+        assert_eq!(
+            session.document().objects()[2].origin,
+            Point { x: 300, y: 300 }
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn drag_on_unselected_shape_moves_it_alone() {
+        let (mut session, ids) = three_shape_session();
+        click(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(1000),
+        );
+        drag_at(
+            &mut session,
+            Point { x: 150, y: 20 },
+            Point { x: 170, y: 45 },
+            2000,
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 20, y: 20 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 140, y: 45 }
+        );
+        assert_eq!(selected_ids(&session), vec![ids[1]]);
+    }
+
+    #[test]
+    fn cancelled_group_move_keeps_origins_and_group() {
+        let (mut session, ids) = three_shape_session();
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 200, y: 90 },
+        );
+        pointer(
+            &mut session,
+            PointerInput::Down {
+                root: Point { x: 50, y: 20 },
+                time: Duration::from_millis(1000),
+                modifiers: Modifiers::default(),
+            },
+        );
+        pointer(
+            &mut session,
+            PointerInput::Move {
+                root: Point { x: 80, y: 20 },
+                time: Duration::from_millis(1010),
+                modifiers: Modifiers::default(),
+            },
+        );
+        key(&mut session, Key::Esc, None, Modifiers::default());
+        pointer(
+            &mut session,
+            PointerInput::Up {
+                root: Point { x: 80, y: 20 },
+                time: Duration::from_millis(1020),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 20, y: 20 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 120, y: 20 }
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        key(&mut session, Key::Esc, None, Modifiers::default());
+        assert!(session.selection().is_empty());
+    }
+
+    #[test]
+    fn group_move_moves_text_label_with_group() {
+        let (mut session, ids) = three_shape_session();
+        let text_id = add_text_label(&mut session);
+        let text_before = session.document().objects()[3].origin;
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 220, y: 170 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1], text_id]);
+        drag_at(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Point { x: 60, y: 30 },
+            1000,
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 30, y: 30 }
+        );
+        assert_eq!(
+            session.document().objects()[3].origin,
+            Point {
+                x: text_before.x + 10,
+                y: text_before.y + 10
+            }
+        );
+    }
+
+    fn click_with(session: &mut Session, at: Point, time: Duration, modifiers: Modifiers) {
+        pointer(
+            session,
+            PointerInput::Down {
+                root: at,
+                time,
+                modifiers,
+            },
+        );
+        pointer(
+            session,
+            PointerInput::Up {
+                root: at,
+                time: time + Duration::from_millis(10),
+                modifiers,
+            },
+        );
+    }
+
+    fn drag_with_press(session: &mut Session, from: Point, to: Point, modifiers: Modifiers) {
+        pointer(
+            session,
+            PointerInput::Down {
+                root: from,
+                time: Duration::ZERO,
+                modifiers,
+            },
+        );
+        pointer(
+            session,
+            PointerInput::Move {
+                root: to,
+                time: Duration::from_millis(10),
+                modifiers,
+            },
+        );
+        pointer(
+            session,
+            PointerInput::Up {
+                root: to,
+                time: Duration::from_millis(20),
+                modifiers,
+            },
+        );
+    }
+
+    #[test]
+    fn shift_click_adds_scattered_shape_and_second_click_deselects() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let (mut session, ids) = three_shape_session();
+        click(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(1000),
+        );
+        click_with(
+            &mut session,
+            Point { x: 150, y: 20 },
+            Duration::from_millis(2000),
+            shift,
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        click_with(
+            &mut session,
+            Point { x: 150, y: 20 },
+            Duration::from_millis(3000),
+            shift,
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        click_with(
+            &mut session,
+            Point { x: 400, y: 400 },
+            Duration::from_millis(4000),
+            shift,
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        click_with(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(5000),
+            shift,
+        );
+        assert!(session.selection().is_empty());
+    }
+
+    #[test]
+    fn shift_box_unions_second_cluster_with_group() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let (mut session, ids) = three_shape_session();
+        drag(&mut session, Point { x: 10, y: 10 }, Point { x: 90, y: 90 });
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        drag_with_press(
+            &mut session,
+            Point { x: 110, y: 10 },
+            Point { x: 190, y: 30 },
+            shift,
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        drag_with_press(
+            &mut session,
+            Point { x: 400, y: 400 },
+            Point { x: 450, y: 450 },
+            shift,
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn shift_press_drag_adds_unselected_shape_then_moves_group_in_one_undo() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let (mut session, ids) = three_shape_session();
+        click(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(1000),
+        );
+        drag_with_press(
+            &mut session,
+            Point { x: 150, y: 20 },
+            Point { x: 175, y: 40 },
+            shift,
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 45, y: 40 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 145, y: 40 }
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        session.command(AnnotationCommand::Undo).unwrap();
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 20, y: 20 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 120, y: 20 }
+        );
+        assert!(session.selection().is_empty());
+    }
+
+    #[test]
+    fn shift_click_on_text_deselects_without_opening_edit() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let (mut session, _ids) = three_shape_session();
+        let text_id = add_text_label(&mut session);
+        let bounds = text_bounds(&mut session, text_id);
+        click_with(
+            &mut session,
+            Point {
+                x: bounds.x + 2,
+                y: bounds.y + 2,
+            },
+            Duration::from_millis(2000),
+            shift,
+        );
+        assert!(!session.status().text_editing);
+        assert!(session.selection().is_empty());
+    }
+
+    #[test]
+    fn delete_removes_whole_group_in_one_undo_step() {
+        let (mut session, ids) = three_shape_session();
+        let text_id = add_text_label(&mut session);
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 220, y: 170 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1], text_id]);
+        session.command(AnnotationCommand::Delete).unwrap();
+        let remaining: Vec<ObjectId> = session
+            .document()
+            .objects()
+            .iter()
+            .map(|object| object.id)
+            .collect();
+        assert_eq!(remaining, vec![ids[2]]);
+        assert!(session.selection().is_empty());
+        session.command(AnnotationCommand::Undo).unwrap();
+        let restored: Vec<ObjectId> = session
+            .document()
+            .objects()
+            .iter()
+            .map(|object| object.id)
+            .collect();
+        assert_eq!(restored, vec![ids[0], ids[1], ids[2], text_id]);
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 20, y: 20 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 120, y: 20 }
+        );
+        session.command(AnnotationCommand::Redo).unwrap();
+        let remaining: Vec<ObjectId> = session
+            .document()
+            .objects()
+            .iter()
+            .map(|object| object.id)
+            .collect();
+        assert_eq!(remaining, vec![ids[2]]);
+    }
+
+    #[test]
+    fn colour_shortcuts_do_nothing_with_group_selected() {
+        let (mut session, ids) = three_shape_session();
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 200, y: 90 },
+        );
+        press(&mut session, "c");
+        assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
+        assert_eq!(session.document().objects()[1].color, [255, 0, 0]);
+        assert_eq!(session.color(), [255, 0, 0]);
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        press(&mut session, "C");
+        assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
+        assert_eq!(session.color(), [255, 0, 0]);
+        session
+            .command(AnnotationCommand::Color(Preset::Next))
+            .unwrap();
+        assert_eq!(session.color(), [255, 255, 0]);
+        assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
+        session.command(AnnotationCommand::Undo).unwrap();
+        assert_eq!(session.document().objects().len(), 2);
+    }
+
+    #[test]
+    fn sole_selection_still_recolours_after_box_pick_of_one() {
+        let (mut session, ids) = three_shape_session();
+        drag(&mut session, Point { x: 10, y: 10 }, Point { x: 90, y: 90 });
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        press(&mut session, "c");
+        assert_eq!(session.document().objects()[0].color, [255, 255, 0]);
+        assert_eq!(session.document().objects()[1].color, [255, 0, 0]);
+        assert_eq!(session.color(), [255, 255, 0]);
     }
 }
