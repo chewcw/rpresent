@@ -1493,6 +1493,92 @@ fn object_touched(text_system: &mut TextSystem, object: &Object, start: Point, e
     }
 }
 
+fn box_rect(start: Point, current: Point) -> Rect {
+    let x = start.x.min(current.x);
+    let y = start.y.min(current.y);
+    Rect {
+        x,
+        y,
+        width: (start.x.max(current.x) - x) as u32,
+        height: (start.y.max(current.y) - y) as u32,
+    }
+}
+
+fn object_in_box(text_system: &mut TextSystem, object: &Object, rect: Rect) -> bool {
+    fn segment_in_box(start: Point, end: Point, rect: &Rect, tolerance: f64) -> bool {
+        segment_rect_distance(start, end, rect) <= tolerance
+    }
+    match &object.data {
+        ObjectData::Pen { points, width_px } => {
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            if points.len() <= 1 {
+                points
+                    .first()
+                    .map(|point| point_rect_distance(object.point(*point), &rect) <= tolerance)
+                    .unwrap_or(false)
+            } else {
+                points.windows(2).any(|pair| {
+                    segment_in_box(
+                        object.point(pair[0]),
+                        object.point(pair[1]),
+                        &rect,
+                        tolerance,
+                    )
+                })
+            }
+        }
+        ObjectData::Line { end, width_px } => segment_in_box(
+            object.origin,
+            object.point(*end),
+            &rect,
+            *width_px as f64 / 2.0 + HIT_TOLERANCE_PX,
+        ),
+        ObjectData::Rect { end, width_px } => {
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            rect_outline(*end).windows(2).any(|pair| {
+                segment_in_box(
+                    object.point(pair[0]),
+                    object.point(pair[1]),
+                    &rect,
+                    tolerance,
+                )
+            })
+        }
+        ObjectData::Ellipse { end, width_px } => {
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            ellipse_outline(*end).windows(2).any(|pair| {
+                segment_in_box(
+                    object.point(pair[0]),
+                    object.point(pair[1]),
+                    &rect,
+                    tolerance,
+                )
+            })
+        }
+        ObjectData::Arrow { end, width_px } => {
+            let outline = arrow_outline(*end, *width_px);
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            segment_in_box(
+                object.point(outline[0]),
+                object.point(outline[1]),
+                &rect,
+                tolerance,
+            ) || segment_in_box(
+                object.point(outline[0]),
+                object.point(outline[2]),
+                &rect,
+                tolerance,
+            ) || segment_in_box(
+                object.point(outline[0]),
+                object.point(outline[3]),
+                &rect,
+                tolerance,
+            )
+        }
+        ObjectData::Text { .. } => text_system.bounds(object).intersect(&rect).is_some(),
+    }
+}
+
 fn resolve_preset<T: Copy + PartialEq>(
     preset: Preset<T>,
     values: &[T],
@@ -3071,6 +3157,208 @@ mod tests {
         assert_eq!(
             session.document().objects()[0].origin,
             Point { x: 25, y: 25 }
+        );
+    }
+
+    #[test]
+    fn predicate_counts_rect_and_line_segments_touching_the_box() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Rect))
+            .unwrap();
+        drag(&mut session, Point { x: 20, y: 20 }, Point { x: 80, y: 80 });
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Line))
+            .unwrap();
+        drag(
+            &mut session,
+            Point { x: 120, y: 20 },
+            Point { x: 180, y: 20 },
+        );
+        let rect = session.document().objects()[0].clone();
+        let line = session.document().objects()[1].clone();
+
+        assert!(object_in_box(
+            &mut session.text_system,
+            &rect,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 50,
+                height: 50
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &rect,
+            Rect {
+                x: 100,
+                y: 20,
+                width: 40,
+                height: 40
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &rect,
+            Rect {
+                x: 35,
+                y: 35,
+                width: 10,
+                height: 10
+            }
+        ));
+        assert!(object_in_box(
+            &mut session.text_system,
+            &line,
+            Rect {
+                x: 100,
+                y: 10,
+                width: 100,
+                height: 20
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &line,
+            Rect {
+                x: 100,
+                y: 0,
+                width: 100,
+                height: 10
+            }
+        ));
+    }
+
+    #[test]
+    fn predicate_counts_pen_and_arrow_segments_touching_the_box() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Pen))
+            .unwrap();
+        drag(&mut session, Point { x: 10, y: 90 }, Point { x: 60, y: 90 });
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Arrow))
+            .unwrap();
+        drag(
+            &mut session,
+            Point { x: 120, y: 90 },
+            Point { x: 160, y: 90 },
+        );
+        let pen = session.document().objects()[0].clone();
+        let arrow = session.document().objects()[1].clone();
+
+        assert!(object_in_box(
+            &mut session.text_system,
+            &pen,
+            Rect {
+                x: 0,
+                y: 80,
+                width: 100,
+                height: 20
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &pen,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 20
+            }
+        ));
+        assert!(object_in_box(
+            &mut session.text_system,
+            &arrow,
+            Rect {
+                x: 150,
+                y: 80,
+                width: 30,
+                height: 20
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &arrow,
+            Rect {
+                x: 120,
+                y: 110,
+                width: 30,
+                height: 20
+            }
+        ));
+    }
+
+    #[test]
+    fn predicate_counts_ellipse_outline_and_text_bounds() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Ellipse))
+            .unwrap();
+        drag(
+            &mut session,
+            Point { x: 20, y: 120 },
+            Point { x: 80, y: 160 },
+        );
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Text))
+            .unwrap();
+        click(&mut session, Point { x: 20, y: 200 }, Duration::ZERO);
+        type_text(&mut session, "label");
+        press_enter(&mut session);
+        let ellipse = session.document().objects()[0].clone();
+        let text = session.document().objects()[1].clone();
+        let bounds = text_bounds(&mut session, text.id);
+
+        assert!(object_in_box(
+            &mut session.text_system,
+            &ellipse,
+            Rect {
+                x: 30,
+                y: 110,
+                width: 20,
+                height: 20
+            }
+        ));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &ellipse,
+            Rect {
+                x: 40,
+                y: 130,
+                width: 10,
+                height: 10
+            }
+        ));
+        assert!(object_in_box(&mut session.text_system, &text, bounds));
+        assert!(!object_in_box(
+            &mut session.text_system,
+            &text,
+            Rect {
+                x: bounds.right() + 20,
+                y: bounds.y,
+                width: 10,
+                height: 10
+            }
+        ));
+    }
+
+    #[test]
+    fn box_rect_normalizes_any_drag_direction() {
+        let expected = Rect {
+            x: 10,
+            y: 10,
+            width: 190,
+            height: 80,
+        };
+        assert_eq!(
+            box_rect(Point { x: 200, y: 90 }, Point { x: 10, y: 10 }),
+            expected
+        );
+        assert_eq!(
+            box_rect(Point { x: 10, y: 10 }, Point { x: 200, y: 90 }),
+            expected
         );
     }
 
