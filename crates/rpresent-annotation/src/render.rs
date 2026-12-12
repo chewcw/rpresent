@@ -160,6 +160,18 @@ impl Renderer {
             draw_selection(&mut self.pixmap, &self.mask, bounds, &clip);
         }
 
+        if session.tool() == crate::AnnotationTool::Eraser
+            && let Some(centre) = session.pointer_point()
+        {
+            draw_eraser_circle(
+                &mut self.pixmap,
+                &self.mask,
+                centre,
+                session.eraser_diameter_px(),
+                &clip,
+            );
+        }
+
         if let Some(edit) = session.text_edit.as_mut() {
             let bounds = edit
                 .draft
@@ -440,6 +452,40 @@ fn draw_selection(pixmap: &mut Pixmap, mask: &Mask, bounds: Rect, clip: &Rect) {
     };
     let mut builder = PathBuilder::new();
     builder.push_rect(rect);
+    let Some(path) = builder.finish() else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(30, 160, 255, 220);
+    paint.anti_alias = true;
+    let stroke = Stroke {
+        width: 1.0,
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), Some(mask));
+}
+
+fn draw_eraser_circle(
+    pixmap: &mut Pixmap,
+    mask: &Mask,
+    centre: Point,
+    diameter_px: u32,
+    clip: &Rect,
+) {
+    let radius = diameter_px as f32 / 2.0;
+    let radius_px = (diameter_px / 2) as i32;
+    let bounds = Rect {
+        x: centre.x - radius_px,
+        y: centre.y - radius_px,
+        width: (diameter_px / 2) * 2,
+        height: (diameter_px / 2) * 2,
+    }
+    .padded(1);
+    if bounds.intersect(clip).is_none() {
+        return;
+    }
+    let mut builder = PathBuilder::new();
+    builder.push_circle(centre.x as f32, centre.y as f32, radius);
     let Some(path) = builder.finish() else {
         return;
     };
@@ -892,6 +938,74 @@ mod parity_tests {
         let mut reference = Renderer::new(100, 100).unwrap();
         reference.redraw(&mut session, whole).unwrap();
         assert_eq!(partial.pixels(), reference.pixels());
+    }
+
+    fn eraser_session(tool: AnnotationTool) -> Session {
+        let mut session = Session::new(
+            &AnnotationConfig::default(),
+            &crate::session::default_bindings(),
+        )
+        .unwrap();
+        session.command(AnnotationCommand::On).unwrap();
+        session.command(AnnotationCommand::Tool(tool)).unwrap();
+        session.ownership(Some(1));
+        session
+    }
+
+    fn hover(session: &mut Session, x: i32, y: i32) {
+        let input = PointerInput::Move {
+            root: Point { x, y },
+            time: Duration::from_millis(10),
+            modifiers: crate::Modifiers::default(),
+        };
+        session.pointer(1, input);
+    }
+
+    fn alpha(renderer: &Renderer, x: usize, y: usize) -> u8 {
+        renderer.pixels()[(y * 100 + x) * 4 + 3]
+    }
+
+    #[test]
+    fn eraser_circle_paints_an_outline_at_the_pointer() {
+        let mut session = eraser_session(AnnotationTool::Eraser);
+        hover(&mut session, 50, 50);
+        let mut renderer = Renderer::new(100, 100).unwrap();
+        let whole = renderer.full_bounds();
+        renderer.redraw(&mut session, whole).unwrap();
+
+        assert!(alpha(&renderer, 60, 50) > 0, "east outline");
+        assert_eq!(alpha(&renderer, 50, 50), 0, "transparent centre");
+
+        let mut pen = eraser_session(AnnotationTool::Pen);
+        hover(&mut pen, 50, 50);
+        let mut pen_renderer = Renderer::new(100, 100).unwrap();
+        let pen_whole = pen_renderer.full_bounds();
+        pen_renderer.redraw(&mut pen, pen_whole).unwrap();
+        assert_eq!(alpha(&pen_renderer, 60, 50), 0, "no circle for Pen");
+    }
+
+    #[test]
+    fn eraser_circle_grows_with_wheel_steps_and_clips_to_damage() {
+        let mut session = eraser_session(AnnotationTool::Eraser);
+        hover(&mut session, 50, 50);
+        session.wheel(1.0, Point { x: 50, y: 50 });
+        let mut renderer = Renderer::new(100, 100).unwrap();
+        let whole = renderer.full_bounds();
+        renderer.redraw(&mut session, whole).unwrap();
+
+        assert!(alpha(&renderer, 62, 50) > 0, "grown east outline");
+        assert_eq!(alpha(&renderer, 60, 50), 0, "old outline cleared");
+
+        let mut clipped = Renderer::new(100, 100).unwrap();
+        let right_half = Rect {
+            x: 55,
+            y: 0,
+            width: 45,
+            height: 100,
+        };
+        clipped.redraw(&mut session, right_half).unwrap();
+        assert!(alpha(&clipped, 62, 50) > 0, "outline inside the clip");
+        assert_eq!(alpha(&clipped, 38, 50), 0, "outline outside the clip");
     }
 
     fn click(session: &mut Session, x: i32, y: i32, millis: u64) {
