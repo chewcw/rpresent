@@ -113,10 +113,12 @@ pub(crate) enum Gesture {
         end: Point,
     },
     Move {
-        id: ObjectId,
+        grabbed: ObjectId,
+        ids: BTreeSet<ObjectId>,
         start: Point,
         offset: Point,
         moved: bool,
+        shift: bool,
     },
     Box {
         start: Point,
@@ -1040,7 +1042,10 @@ impl Session {
                 self.mark_last_object();
             }
             Some(Gesture::Move {
-                id, start, moved, ..
+                grabbed,
+                start,
+                moved,
+                ..
             }) => {
                 let delta = Point {
                     x: root.x - start.x,
@@ -1049,7 +1054,9 @@ impl Session {
                 let dragged =
                     moved || delta.x.abs() > DRAG_THRESHOLD_PX || delta.y.abs() > DRAG_THRESHOLD_PX;
                 if dragged {
-                    self.document.move_by(id, delta);
+                    self.document.move_by(grabbed, delta);
+                } else {
+                    self.select_only(grabbed);
                 }
                 self.mark_selection();
             }
@@ -1100,17 +1107,21 @@ impl Session {
             });
             return;
         };
-        self.select_only(id);
+        if !self.selection.contains(&id) {
+            self.select_only(id);
+        }
         let double = self.register_click(id, time, root);
         if double && self.is_text(id) {
             self.open_text(id);
             return;
         }
         self.gesture = Some(Gesture::Move {
-            id,
+            grabbed: id,
+            ids: self.selection.clone(),
             start: root,
             offset: Point::default(),
             moved: false,
+            shift: false,
         });
     }
 
@@ -1375,7 +1386,11 @@ impl Session {
                 &arrow_outline(end, self.width_px()),
                 self.width_px(),
             )),
-            Some(Gesture::Move { id, offset, .. }) => {
+            Some(Gesture::Move {
+                grabbed: id,
+                offset,
+                ..
+            }) => {
                 let object = self
                     .document
                     .objects()
@@ -3701,5 +3716,100 @@ mod tests {
             Point { x: 100, y: 160 },
         );
         assert!(session.selection().is_empty());
+    }
+
+    fn add_text_label(session: &mut Session) -> ObjectId {
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Text))
+            .unwrap();
+        click(session, Point { x: 20, y: 120 }, Duration::ZERO);
+        type_text(session, "label");
+        press_enter(session);
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Select))
+            .unwrap();
+        session
+            .document()
+            .objects()
+            .last()
+            .expect("text label inserted")
+            .id
+    }
+
+    #[test]
+    fn member_press_keeps_group_until_release_then_click_collapses() {
+        let (mut session, ids) = three_shape_session();
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 200, y: 90 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        pointer(
+            &mut session,
+            PointerInput::Down {
+                root: Point { x: 50, y: 20 },
+                time: Duration::from_millis(1000),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(
+            selected_ids(&session),
+            vec![ids[0], ids[1]],
+            "group kept at press"
+        );
+        pointer(
+            &mut session,
+            PointerInput::Up {
+                root: Point { x: 50, y: 20 },
+                time: Duration::from_millis(1010),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+    }
+
+    #[test]
+    fn single_clicks_still_pick_one_shape_and_empty_click_clears() {
+        let (mut session, ids) = three_shape_session();
+        click(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(1000),
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        click(
+            &mut session,
+            Point { x: 150, y: 20 },
+            Duration::from_millis(2000),
+        );
+        assert_eq!(selected_ids(&session), vec![ids[1]]);
+        click(
+            &mut session,
+            Point { x: 400, y: 400 },
+            Duration::from_millis(3000),
+        );
+        assert!(session.selection().is_empty());
+    }
+
+    #[test]
+    fn double_click_on_grouped_text_opens_that_text_alone() {
+        let (mut session, ids) = three_shape_session();
+        let text_id = add_text_label(&mut session);
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 220, y: 170 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1], text_id]);
+        let bounds = text_bounds(&mut session, text_id);
+        let at = Point {
+            x: bounds.x + 2,
+            y: bounds.y + 2,
+        };
+        click(&mut session, at, Duration::from_millis(1000));
+        click(&mut session, at, Duration::from_millis(1200));
+        assert!(session.status().text_editing);
+        assert_eq!(selected_ids(&session), vec![text_id]);
     }
 }

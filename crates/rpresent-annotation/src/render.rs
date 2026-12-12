@@ -59,7 +59,11 @@ impl Renderer {
         };
         let editing = session.text_edit.as_ref().and_then(|edit| edit.object);
         let moved = match &session.gesture {
-            Some(Gesture::Move { id, offset, .. }) => Some((*id, *offset)),
+            Some(Gesture::Move {
+                grabbed: id,
+                offset,
+                ..
+            }) => Some((*id, *offset)),
             _ => None,
         };
 
