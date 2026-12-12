@@ -122,28 +122,17 @@ impl Document {
             return false;
         }
         let affected: BTreeSet<ObjectId> = ids.iter().copied().collect();
-        let before: Vec<(usize, Object)> = self
-            .objects
-            .iter()
-            .enumerate()
-            .filter(|(_, object)| affected.contains(&object.id))
-            .map(|(index, object)| (index, object.clone()))
-            .collect();
+        let before = reduced_entries(&self.objects, &affected);
         if before.is_empty() {
             return false;
         }
-        let after: Vec<(usize, Object)> = before
-            .iter()
-            .map(|(index, object)| {
-                let mut moved = object.clone();
-                moved.origin.x += delta.x;
-                moved.origin.y += delta.y;
-                (*index, moved)
-            })
-            .collect();
-        for (index, object) in &after {
-            self.objects[*index] = object.clone();
+        for object in &mut self.objects {
+            if affected.contains(&object.id) {
+                object.origin.x += delta.x;
+                object.origin.y += delta.y;
+            }
         }
+        let after = reduced_entries(&self.objects, &affected);
         self.history.record(Change { before, after });
         true
     }

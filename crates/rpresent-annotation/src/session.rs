@@ -423,7 +423,7 @@ impl Session {
             return;
         }
         match input {
-            PointerInput::Down { root, time, .. } => self.pointer_down(root, time),
+            PointerInput::Down { root, time, modifiers } => self.pointer_down(root, time, modifiers),
             PointerInput::Move {
                 root, modifiers, ..
             } => self.pointer_move(root, modifiers),
@@ -822,7 +822,7 @@ impl Session {
         true
     }
 
-    fn pointer_down(&mut self, root: Point, time: Duration) {
+    fn pointer_down(&mut self, root: Point, time: Duration, modifiers: Modifiers) {
         self.mark_transient();
         self.mark_selection();
         match self.tool {
@@ -860,7 +860,7 @@ impl Session {
                 let hidden = self.erase_hits(root, root);
                 self.gesture = Some(Gesture::Erase { hidden, last: root });
             }
-            AnnotationTool::Select => self.select_down(root, time),
+            AnnotationTool::Select => self.select_down(root, time, modifiers),
             AnnotationTool::Text => self.text_down(root, time),
         }
         self.mark_transient();
@@ -908,10 +908,12 @@ impl Session {
                 };
             }
             Some(Gesture::Move {
+                grabbed,
+                ids,
                 start,
                 offset,
                 moved,
-                ..
+                shift,
             }) => {
                 let delta = Point {
                     x: root.x - start.x,
@@ -921,6 +923,9 @@ impl Session {
                     && (delta.x.abs() > DRAG_THRESHOLD_PX || delta.y.abs() > DRAG_THRESHOLD_PX)
                 {
                     *moved = true;
+                    if *shift {
+                        ids.insert(*grabbed);
+                    }
                 }
                 if *moved {
                     *offset = delta;
@@ -1046,6 +1051,7 @@ impl Session {
                 ids,
                 start,
                 moved,
+                shift,
                 ..
             }) => {
                 let delta = Point {
@@ -1054,7 +1060,13 @@ impl Session {
                 };
                 let dragged =
                     moved || delta.x.abs() > DRAG_THRESHOLD_PX || delta.y.abs() > DRAG_THRESHOLD_PX;
-                if dragged {
+                if shift && !dragged {
+                    if self.selection.contains(&grabbed) {
+                        self.selection.remove(&grabbed);
+                    } else {
+                        self.selection.insert(grabbed);
+                    }
+                } else if dragged {
                     let id_list: Vec<ObjectId> = ids.iter().copied().collect();
                     self.document.move_by_ids(&id_list, delta);
                     self.selection = ids;
@@ -1075,7 +1087,12 @@ impl Session {
                     self.document.delete(&hidden);
                 }
             }
-            Some(Gesture::Box { start, moved, .. }) => {
+            Some(Gesture::Box {
+                start,
+                moved,
+                shift,
+                ..
+            }) => {
                 let dragged = moved
                     || (root.x - start.x).abs() > DRAG_THRESHOLD_PX
                     || (root.y - start.y).abs() > DRAG_THRESHOLD_PX;
@@ -1089,8 +1106,14 @@ impl Session {
                         .filter(|object| object_in_box(text_system, object, rect))
                         .map(|object| object.id)
                         .collect();
-                    self.selection = hits.iter().copied().collect();
-                } else {
+                    if shift {
+                        for id in hits {
+                            self.selection.insert(id);
+                        }
+                    } else {
+                        self.selection = hits.iter().copied().collect();
+                    }
+                } else if !shift {
                     self.selection.clear();
                 }
                 self.mark_selection();
@@ -1099,17 +1122,29 @@ impl Session {
         }
     }
 
-    fn select_down(&mut self, root: Point, time: Duration) {
+    fn select_down(&mut self, root: Point, time: Duration, modifiers: Modifiers) {
         let Some(id) = self.hit_object(root) else {
             self.last_click = None;
             self.gesture = Some(Gesture::Box {
                 start: root,
                 current: root,
                 moved: false,
-                shift: false,
+                shift: modifiers.shift,
             });
             return;
         };
+        if modifiers.shift {
+            self.last_click = None;
+            self.gesture = Some(Gesture::Move {
+                grabbed: id,
+                ids: self.selection.clone(),
+                start: root,
+                offset: Point::default(),
+                moved: false,
+                shift: true,
+            });
+            return;
+        }
         if !self.selection.contains(&id) {
             self.select_only(id);
         }
@@ -3998,5 +4033,104 @@ mod tests {
                 y: text_before.y + 10
             }
         );
+    }
+
+    fn click_with(session: &mut Session, at: Point, time: Duration, modifiers: Modifiers) {
+        pointer(
+            session,
+            PointerInput::Down {
+                root: at,
+                time,
+                modifiers,
+            },
+        );
+        pointer(
+            session,
+            PointerInput::Up {
+                root: at,
+                time: time + Duration::from_millis(10),
+                modifiers,
+            },
+        );
+    }
+
+    fn drag_with_press(session: &mut Session, from: Point, to: Point, modifiers: Modifiers) {
+        pointer(
+            session,
+            PointerInput::Down {
+                root: from,
+                time: Duration::ZERO,
+                modifiers,
+            },
+        );
+        pointer(
+            session,
+            PointerInput::Move {
+                root: to,
+                time: Duration::from_millis(10),
+                modifiers,
+            },
+        );
+        pointer(
+            session,
+            PointerInput::Up {
+                root: to,
+                time: Duration::from_millis(20),
+                modifiers,
+            },
+        );
+    }
+
+    #[test]
+    fn shift_click_adds_scattered_shape_and_second_click_deselects() {
+        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        let (mut session, ids) = three_shape_session();
+        click(&mut session, Point { x: 50, y: 20 }, Duration::from_millis(1000));
+        click_with(&mut session, Point { x: 150, y: 20 }, Duration::from_millis(2000), shift);
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        click_with(&mut session, Point { x: 150, y: 20 }, Duration::from_millis(3000), shift);
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        click_with(&mut session, Point { x: 400, y: 400 }, Duration::from_millis(4000), shift);
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        click_with(&mut session, Point { x: 50, y: 20 }, Duration::from_millis(5000), shift);
+        assert!(session.selection().is_empty());
+    }
+
+    #[test]
+    fn shift_box_unions_second_cluster_with_group() {
+        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        let (mut session, ids) = three_shape_session();
+        drag(&mut session, Point { x: 10, y: 10 }, Point { x: 90, y: 90 });
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        drag_with_press(&mut session, Point { x: 110, y: 10 }, Point { x: 190, y: 30 }, shift);
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        drag_with_press(&mut session, Point { x: 400, y: 400 }, Point { x: 450, y: 450 }, shift);
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn shift_press_drag_adds_unselected_shape_then_moves_group_in_one_undo() {
+        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        let (mut session, ids) = three_shape_session();
+        click(&mut session, Point { x: 50, y: 20 }, Duration::from_millis(1000));
+        drag_with_press(&mut session, Point { x: 150, y: 20 }, Point { x: 175, y: 40 }, shift);
+        assert_eq!(session.document().objects()[0].origin, Point { x: 45, y: 40 });
+        assert_eq!(session.document().objects()[1].origin, Point { x: 145, y: 40 });
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        session.command(AnnotationCommand::Undo).unwrap();
+        assert_eq!(session.document().objects()[0].origin, Point { x: 20, y: 20 });
+        assert_eq!(session.document().objects()[1].origin, Point { x: 120, y: 20 });
+        assert!(session.selection().is_empty());
+    }
+
+    #[test]
+    fn shift_click_on_text_deselects_without_opening_edit() {
+        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        let (mut session, _ids) = three_shape_session();
+        let text_id = add_text_label(&mut session);
+        let bounds = text_bounds(&mut session, text_id);
+        click_with(&mut session, Point { x: bounds.x + 2, y: bounds.y + 2 }, Duration::from_millis(2000), shift);
+        assert!(!session.status().text_editing);
+        assert!(session.selection().is_empty());
     }
 }
