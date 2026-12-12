@@ -118,6 +118,12 @@ pub(crate) enum Gesture {
         offset: Point,
         moved: bool,
     },
+    Box {
+        start: Point,
+        current: Point,
+        moved: bool,
+        shift: bool,
+    },
     Erase {
         hidden: Vec<ObjectId>,
         last: Point,
@@ -918,6 +924,20 @@ impl Session {
                     *offset = delta;
                 }
             }
+            Some(Gesture::Box {
+                start,
+                current,
+                moved,
+                ..
+            }) => {
+                *current = root;
+                if !*moved
+                    && ((root.x - start.x).abs() > DRAG_THRESHOLD_PX
+                        || (root.y - start.y).abs() > DRAG_THRESHOLD_PX)
+                {
+                    *moved = true;
+                }
+            }
             Some(Gesture::Erase { .. }) => {
                 let last = match &self.gesture {
                     Some(Gesture::Erase { last, .. }) => *last,
@@ -1045,14 +1065,39 @@ impl Session {
                     self.document.delete(&hidden);
                 }
             }
+            Some(Gesture::Box { start, moved, .. }) => {
+                let dragged = moved
+                    || (root.x - start.x).abs() > DRAG_THRESHOLD_PX
+                    || (root.y - start.y).abs() > DRAG_THRESHOLD_PX;
+                if dragged {
+                    let rect = box_rect(start, root);
+                    let text_system = &mut self.text_system;
+                    let hits: Vec<ObjectId> = self
+                        .document
+                        .objects()
+                        .iter()
+                        .filter(|object| object_in_box(text_system, object, rect))
+                        .map(|object| object.id)
+                        .collect();
+                    self.selection = hits.iter().copied().collect();
+                } else {
+                    self.selection.clear();
+                }
+                self.mark_selection();
+            }
             None => {}
         }
     }
 
     fn select_down(&mut self, root: Point, time: Duration) {
         let Some(id) = self.hit_object(root) else {
-            self.selection.clear();
             self.last_click = None;
+            self.gesture = Some(Gesture::Box {
+                start: root,
+                current: root,
+                moved: false,
+                shift: false,
+            });
             return;
         };
         self.select_only(id);
@@ -1342,6 +1387,18 @@ impl Session {
                     object.origin.y += offset.y;
                     crate::render::object_paint_bounds(&mut self.text_system, &object)
                 })
+            }
+            Some(Gesture::Box {
+                start,
+                current,
+                moved,
+                ..
+            }) => {
+                if moved {
+                    Some(box_rect(start, current).padded(2))
+                } else {
+                    None
+                }
             }
             Some(Gesture::Erase { hidden, .. }) => {
                 let objects: Vec<Object> = self
@@ -3528,5 +3585,121 @@ mod tests {
             Modifiers::default(),
         );
         assert_eq!(session.tool(), AnnotationTool::Arrow);
+    }
+
+    fn selected_ids(session: &Session) -> Vec<ObjectId> {
+        session.selection().iter().copied().collect()
+    }
+
+    fn three_shape_session() -> (Session, [ObjectId; 3]) {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Rect))
+            .unwrap();
+        drag(&mut session, Point { x: 20, y: 20 }, Point { x: 80, y: 80 });
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Line))
+            .unwrap();
+        drag(
+            &mut session,
+            Point { x: 120, y: 20 },
+            Point { x: 180, y: 20 },
+        );
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Ellipse))
+            .unwrap();
+        drag(
+            &mut session,
+            Point { x: 300, y: 300 },
+            Point { x: 340, y: 340 },
+        );
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Select))
+            .unwrap();
+        let ids: Vec<ObjectId> = session
+            .document()
+            .objects()
+            .iter()
+            .map(|object| object.id)
+            .collect();
+        (session, [ids[0], ids[1], ids[2]])
+    }
+
+    #[test]
+    fn box_drag_selects_counted_shapes_in_any_direction() {
+        let (mut session, ids) = three_shape_session();
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 200, y: 90 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        drag(
+            &mut session,
+            Point { x: 200, y: 90 },
+            Point { x: 10, y: 10 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn box_drag_counts_partly_covered_shape_and_replaces_selection() {
+        let (mut session, ids) = three_shape_session();
+        drag(&mut session, Point { x: 0, y: 0 }, Point { x: 50, y: 50 });
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        drag(
+            &mut session,
+            Point { x: 290, y: 290 },
+            Point { x: 350, y: 350 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[2]]);
+    }
+
+    #[test]
+    fn box_drag_keeps_old_selection_until_release_and_escape_cancels_it() {
+        let (mut session, ids) = three_shape_session();
+        click(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(1000),
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        pointer(
+            &mut session,
+            PointerInput::Down {
+                root: Point { x: 10, y: 110 },
+                time: Duration::from_millis(2000),
+                modifiers: Modifiers::default(),
+            },
+        );
+        pointer(
+            &mut session,
+            PointerInput::Move {
+                root: Point { x: 100, y: 160 },
+                time: Duration::from_millis(2010),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(
+            selected_ids(&session),
+            vec![ids[0]],
+            "selection unchanged during box drag"
+        );
+        key(&mut session, Key::Esc, None, Modifiers::default());
+        pointer(
+            &mut session,
+            PointerInput::Up {
+                root: Point { x: 100, y: 160 },
+                time: Duration::from_millis(2020),
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        drag(
+            &mut session,
+            Point { x: 10, y: 110 },
+            Point { x: 100, y: 160 },
+        );
+        assert!(session.selection().is_empty());
     }
 }
