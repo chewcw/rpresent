@@ -22,6 +22,14 @@ use crate::x11_clipboard::{
 
 /// Extra screen pixels accepted around a visible path when hit testing.
 pub(crate) const HIT_TOLERANCE_PX: f64 = 4.0;
+/// Default wheel-adjustable eraser diameter in screen pixels.
+pub(crate) const DEFAULT_ERASER_DIAMETER_PX: u32 = 20;
+/// Smallest eraser diameter the wheel can step down to.
+pub(crate) const MIN_ERASER_DIAMETER_PX: u32 = 4;
+/// Largest eraser diameter the wheel can step up to.
+pub(crate) const MAX_ERASER_DIAMETER_PX: u32 = 80;
+/// Wheel step for the eraser diameter.
+pub(crate) const ERASER_DIAMETER_STEP_PX: u32 = 4;
 /// Maximum distance between two clicks that can form a double click.
 pub(crate) const DOUBLE_CLICK_SLOP_PX: i32 = 4;
 pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
@@ -142,6 +150,8 @@ pub struct Session {
     width_index: usize,
     text_sizes: Vec<u32>,
     text_size_index: usize,
+    eraser_diameter_px: u32,
+    pointer_point: Option<Point>,
     document: Document,
     clear_on_exit: bool,
     shortcuts: ShortcutDispatcher,
@@ -194,6 +204,8 @@ impl Session {
             width_index,
             text_sizes: config.text_sizes_px.clone(),
             text_size_index,
+            eraser_diameter_px: DEFAULT_ERASER_DIAMETER_PX,
+            pointer_point: None,
             document: Document::new(config.history_depth),
             clear_on_exit: config.clear_on_exit,
             shortcuts: ShortcutDispatcher::new(bindings),
@@ -240,8 +252,28 @@ impl Session {
         self.widths[self.width_index]
     }
 
+    pub fn eraser_diameter_px(&self) -> u32 {
+        self.eraser_diameter_px
+    }
+
     pub fn text_size_px(&self) -> u32 {
         self.text_sizes[self.text_size_index]
+    }
+
+    pub fn wheel(&mut self, delta: f32, root: Point) {
+        self.pointer_point = Some(root);
+        if self.tool != AnnotationTool::Eraser {
+            return;
+        }
+        if delta > 0.0 {
+            self.eraser_diameter_px =
+                (self.eraser_diameter_px + ERASER_DIAMETER_STEP_PX).min(MAX_ERASER_DIAMETER_PX);
+        } else if delta < 0.0 {
+            self.eraser_diameter_px = self
+                .eraser_diameter_px
+                .saturating_sub(ERASER_DIAMETER_STEP_PX)
+                .max(MIN_ERASER_DIAMETER_PX);
+        }
     }
 
     /// Read-only view of the authoritative drawing settings and action
@@ -1554,6 +1586,60 @@ mod tests {
         session.command(AnnotationCommand::On).unwrap();
         session.ownership(Some(1));
         session
+    }
+
+    #[test]
+    fn eraser_diameter_defaults_to_20_and_steps_with_the_wheel() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Eraser))
+            .unwrap();
+        assert_eq!(session.eraser_diameter_px(), 20);
+
+        session.wheel(1.0, Point { x: 50, y: 50 });
+        assert_eq!(session.eraser_diameter_px(), 24);
+
+        session.wheel(-1.0, Point { x: 50, y: 50 });
+        assert_eq!(session.eraser_diameter_px(), 20);
+    }
+
+    #[test]
+    fn eraser_diameter_clamps_at_4_and_80_without_wrapping() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Eraser))
+            .unwrap();
+
+        for _ in 0..10 {
+            session.wheel(-1.0, Point { x: 50, y: 50 });
+        }
+        assert_eq!(session.eraser_diameter_px(), 4);
+
+        for _ in 0..30 {
+            session.wheel(1.0, Point { x: 50, y: 50 });
+        }
+        assert_eq!(session.eraser_diameter_px(), 80);
+
+        session.wheel(1.0, Point { x: 50, y: 50 });
+        assert_eq!(session.eraser_diameter_px(), 80);
+    }
+
+    #[test]
+    fn wheel_steps_leave_stroke_width_and_other_tools_unchanged() {
+        let mut session = ready_session();
+        let width = session.width_px();
+
+        session.wheel(1.0, Point { x: 50, y: 50 });
+        assert_eq!(session.eraser_diameter_px(), 20);
+        assert_eq!(session.width_px(), width);
+
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Eraser))
+            .unwrap();
+        session.wheel(1.0, Point { x: 50, y: 50 });
+        session.wheel(1.0, Point { x: 50, y: 50 });
+        assert_eq!(session.eraser_diameter_px(), 28);
+        assert_eq!(session.width_px(), width);
     }
 
     #[test]
