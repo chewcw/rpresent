@@ -423,7 +423,11 @@ impl Session {
             return;
         }
         match input {
-            PointerInput::Down { root, time, modifiers } => self.pointer_down(root, time, modifiers),
+            PointerInput::Down {
+                root,
+                time,
+                modifiers,
+            } => self.pointer_down(root, time, modifiers),
             PointerInput::Move {
                 root, modifiers, ..
             } => self.pointer_move(root, modifiers),
@@ -4083,53 +4087,128 @@ mod tests {
 
     #[test]
     fn shift_click_adds_scattered_shape_and_second_click_deselects() {
-        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
         let (mut session, ids) = three_shape_session();
-        click(&mut session, Point { x: 50, y: 20 }, Duration::from_millis(1000));
-        click_with(&mut session, Point { x: 150, y: 20 }, Duration::from_millis(2000), shift);
+        click(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(1000),
+        );
+        click_with(
+            &mut session,
+            Point { x: 150, y: 20 },
+            Duration::from_millis(2000),
+            shift,
+        );
         assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
-        click_with(&mut session, Point { x: 150, y: 20 }, Duration::from_millis(3000), shift);
+        click_with(
+            &mut session,
+            Point { x: 150, y: 20 },
+            Duration::from_millis(3000),
+            shift,
+        );
         assert_eq!(selected_ids(&session), vec![ids[0]]);
-        click_with(&mut session, Point { x: 400, y: 400 }, Duration::from_millis(4000), shift);
+        click_with(
+            &mut session,
+            Point { x: 400, y: 400 },
+            Duration::from_millis(4000),
+            shift,
+        );
         assert_eq!(selected_ids(&session), vec![ids[0]]);
-        click_with(&mut session, Point { x: 50, y: 20 }, Duration::from_millis(5000), shift);
+        click_with(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(5000),
+            shift,
+        );
         assert!(session.selection().is_empty());
     }
 
     #[test]
     fn shift_box_unions_second_cluster_with_group() {
-        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
         let (mut session, ids) = three_shape_session();
         drag(&mut session, Point { x: 10, y: 10 }, Point { x: 90, y: 90 });
         assert_eq!(selected_ids(&session), vec![ids[0]]);
-        drag_with_press(&mut session, Point { x: 110, y: 10 }, Point { x: 190, y: 30 }, shift);
+        drag_with_press(
+            &mut session,
+            Point { x: 110, y: 10 },
+            Point { x: 190, y: 30 },
+            shift,
+        );
         assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
-        drag_with_press(&mut session, Point { x: 400, y: 400 }, Point { x: 450, y: 450 }, shift);
+        drag_with_press(
+            &mut session,
+            Point { x: 400, y: 400 },
+            Point { x: 450, y: 450 },
+            shift,
+        );
         assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
     }
 
     #[test]
     fn shift_press_drag_adds_unselected_shape_then_moves_group_in_one_undo() {
-        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
         let (mut session, ids) = three_shape_session();
-        click(&mut session, Point { x: 50, y: 20 }, Duration::from_millis(1000));
-        drag_with_press(&mut session, Point { x: 150, y: 20 }, Point { x: 175, y: 40 }, shift);
-        assert_eq!(session.document().objects()[0].origin, Point { x: 45, y: 40 });
-        assert_eq!(session.document().objects()[1].origin, Point { x: 145, y: 40 });
+        click(
+            &mut session,
+            Point { x: 50, y: 20 },
+            Duration::from_millis(1000),
+        );
+        drag_with_press(
+            &mut session,
+            Point { x: 150, y: 20 },
+            Point { x: 175, y: 40 },
+            shift,
+        );
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 45, y: 40 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 145, y: 40 }
+        );
         assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
         session.command(AnnotationCommand::Undo).unwrap();
-        assert_eq!(session.document().objects()[0].origin, Point { x: 20, y: 20 });
-        assert_eq!(session.document().objects()[1].origin, Point { x: 120, y: 20 });
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 20, y: 20 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 120, y: 20 }
+        );
         assert!(session.selection().is_empty());
     }
 
     #[test]
     fn shift_click_on_text_deselects_without_opening_edit() {
-        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
         let (mut session, _ids) = three_shape_session();
         let text_id = add_text_label(&mut session);
         let bounds = text_bounds(&mut session, text_id);
-        click_with(&mut session, Point { x: bounds.x + 2, y: bounds.y + 2 }, Duration::from_millis(2000), shift);
+        click_with(
+            &mut session,
+            Point {
+                x: bounds.x + 2,
+                y: bounds.y + 2,
+            },
+            Duration::from_millis(2000),
+            shift,
+        );
         assert!(!session.status().text_editing);
         assert!(session.selection().is_empty());
     }
