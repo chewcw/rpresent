@@ -14,11 +14,12 @@ use crate::x11_clipboard::{PasteRequest, PasteResult};
 
 pub type AnnotationEventSink = Arc<dyn Fn(AnnotationEvent) + Send + Sync>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AnnotationRequest {
     Command(AnnotationCommand),
     Pointer { epoch: u64, input: PointerInput },
     Key { epoch: u64, input: KeyInput },
+    Wheel { delta: f32, root: (i32, i32) },
     Ownership { epoch: Option<u64> },
     Cancel { operation: u64 },
     Present { operation: u64, visible: bool },
@@ -153,6 +154,15 @@ impl AnnotationRuntime {
             }
             AnnotationRequest::Key { epoch, input } => {
                 self.session.key(epoch, input);
+            }
+            AnnotationRequest::Wheel { delta, root } => {
+                self.session.wheel(
+                    delta,
+                    crate::document::Point {
+                        x: root.0,
+                        y: root.1,
+                    },
+                );
             }
             AnnotationRequest::Ownership { epoch } => {
                 self.session.ownership(epoch);
@@ -1550,5 +1560,27 @@ mod tests {
             layout.picker.is_some(),
             "a pointer-only refresh must keep the open picker"
         );
+    }
+
+    #[test]
+    fn wheel_request_changes_the_session_eraser_diameter() {
+        let (mut runtime, _log, _events) = setup(false);
+        show_editing(&mut runtime);
+        runtime.process(
+            AnnotationRequest::Command(AnnotationCommand::Tool(
+                rpresent_config::AnnotationTool::Eraser,
+            )),
+            now(),
+        );
+
+        runtime.process(
+            AnnotationRequest::Wheel {
+                delta: 1.0,
+                root: (50, 50),
+            },
+            now(),
+        );
+
+        assert_eq!(runtime.session.eraser_diameter_px(), 24);
     }
 }
