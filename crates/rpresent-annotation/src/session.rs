@@ -1710,7 +1710,10 @@ fn object_in_box(text_system: &mut TextSystem, object: &Object, rect: Rect) -> b
             if points.len() <= 1 {
                 points
                     .first()
-                    .map(|point| point_rect_distance(object.point(*point), &rect) <= tolerance)
+                    .map(|point| {
+                        segment_rect_distance(object.point(*point), object.point(*point), &rect)
+                            <= tolerance
+                    })
                     .unwrap_or(false)
             } else {
                 points.windows(2).any(|pair| {
