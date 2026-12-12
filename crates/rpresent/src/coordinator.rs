@@ -803,6 +803,7 @@ impl Coordinator {
         let target = match &action {
             InputAction::SpotlightWheel { .. } => PointerOwner::Spotlight,
             InputAction::ZoomWheel { .. } => PointerOwner::Zoom,
+            InputAction::AnnotationWheel { .. } => PointerOwner::Annotation,
         };
         if self.input.preferred_owner() != target || self.input.confirmed_target() != target {
             return Ok(());
@@ -824,6 +825,18 @@ impl Coordinator {
                 .zoom
                 .send(ZoomRuntimeRequest::Scroll {
                     delta: f64::from(delta),
+                    root: (cursor_x, cursor_y),
+                })
+                .map_err(|error| error.to_string()),
+            InputAction::AnnotationWheel {
+                delta,
+                cursor_x,
+                cursor_y,
+            } => self
+                .outputs
+                .annotation
+                .send(AnnotationRequest::Wheel {
+                    delta,
                     root: (cursor_x, cursor_y),
                 })
                 .map_err(|error| error.to_string()),

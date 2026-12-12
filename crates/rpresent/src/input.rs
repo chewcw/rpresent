@@ -38,6 +38,11 @@ pub enum InputAction {
         cursor_x: i32,
         cursor_y: i32,
     },
+    AnnotationWheel {
+        delta: f32,
+        cursor_x: i32,
+        cursor_y: i32,
+    },
 }
 
 #[derive(Debug)]
@@ -201,7 +206,7 @@ impl InputCoordinator {
                 Some((self.owner, input))
             }
             RawPointer::Move { .. } => {
-                if self.cancelled || !self.button_down {
+                if self.cancelled || (!self.button_down && self.owner != PointerOwner::Annotation) {
                     return None;
                 }
                 Some((self.owner, input))
@@ -295,7 +300,12 @@ impl InputRouter {
                 cursor_x,
                 cursor_y,
             }),
-            PointerOwner::Annotation | PointerOwner::Desktop => None,
+            PointerOwner::Annotation => Some(InputAction::AnnotationWheel {
+                delta,
+                cursor_x,
+                cursor_y,
+            }),
+            PointerOwner::Desktop => None,
         }
     }
 }
