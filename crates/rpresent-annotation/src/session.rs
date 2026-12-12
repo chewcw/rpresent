@@ -11,8 +11,8 @@ use crate::catalog::{Preset, Rgb, cycle_index, parse_rgb};
 use crate::command::AnnotationCommand;
 use crate::document::{Document, Object, ObjectData, ObjectId, Point};
 use crate::geometry::{
-    Rect, arrow_outline, ellipse_outline, point_rect_distance, point_segment_distance,
-    rect_outline, segment_rect_distance, segment_segment_distance,
+    Rect, arrow_outline, ellipse_outline, point_segment_distance, rect_outline,
+    segment_rect_distance, segment_segment_distance,
 };
 use crate::text::{TextDraft, TextSystem};
 use crate::toolbar::{DisplayGeometry, Toolbar, ToolbarLayout};
@@ -1274,11 +1274,12 @@ impl Session {
     }
 
     fn erase_hits(&mut self, start: Point, end: Point) -> Vec<ObjectId> {
+        let eraser_radius_px = self.eraser_diameter_px() as f64 / 2.0;
         let text_system = &mut self.text_system;
         self.document
             .objects()
             .iter()
-            .filter(|object| object_touched(text_system, object, start, end))
+            .filter(|object| object_touched(text_system, object, start, end, eraser_radius_px))
             .map(|object| object.id)
             .collect()
     }
@@ -1474,10 +1475,16 @@ fn object_hit(text_system: &mut TextSystem, object: &Object, point: Point) -> bo
     }
 }
 
-fn object_touched(text_system: &mut TextSystem, object: &Object, start: Point, end: Point) -> bool {
+fn object_touched(
+    text_system: &mut TextSystem,
+    object: &Object,
+    start: Point,
+    end: Point,
+    eraser_radius_px: f64,
+) -> bool {
     match &object.data {
         ObjectData::Pen { points, width_px } => {
-            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX + eraser_radius_px;
             if points.len() <= 1 {
                 let local = points.first().copied().unwrap_or_default();
                 let absolute = object.point(local);
@@ -1492,7 +1499,7 @@ fn object_touched(text_system: &mut TextSystem, object: &Object, start: Point, e
             end: line_end,
             width_px,
         } => {
-            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX + eraser_radius_px;
             segment_segment_distance(object.origin, object.point(*line_end), start, end)
                 <= tolerance
         }
@@ -1500,7 +1507,7 @@ fn object_touched(text_system: &mut TextSystem, object: &Object, start: Point, e
             end: rect_end,
             width_px,
         } => {
-            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX + eraser_radius_px;
             rect_outline(*rect_end).windows(2).any(|pair| {
                 segment_segment_distance(object.point(pair[0]), object.point(pair[1]), start, end)
                     <= tolerance
@@ -1510,7 +1517,7 @@ fn object_touched(text_system: &mut TextSystem, object: &Object, start: Point, e
             end: ellipse_end,
             width_px,
         } => {
-            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX + eraser_radius_px;
             ellipse_outline(*ellipse_end).windows(2).any(|pair| {
                 segment_segment_distance(object.point(pair[0]), object.point(pair[1]), start, end)
                     <= tolerance
@@ -1520,7 +1527,7 @@ fn object_touched(text_system: &mut TextSystem, object: &Object, start: Point, e
             end: arrow_end,
             width_px,
         } => {
-            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX;
+            let tolerance = *width_px as f64 / 2.0 + HIT_TOLERANCE_PX + eraser_radius_px;
             let [tail, tip, barb_a, barb_b] = arrow_outline(*arrow_end, *width_px);
             [(tail, tip), (tip, barb_a), (tip, barb_b)].into_iter().any(
                 |(segment_start, segment_end)| {
@@ -1535,8 +1542,7 @@ fn object_touched(text_system: &mut TextSystem, object: &Object, start: Point, e
         }
         ObjectData::Text { .. } => {
             let bounds = text_system.bounds(object);
-            segment_rect_distance(start, end, &bounds) == 0.0
-                || point_rect_distance(start, &bounds) == 0.0
+            segment_rect_distance(start, end, &bounds) <= eraser_radius_px
         }
     }
 }
@@ -1672,6 +1678,65 @@ mod tests {
         session.wheel(1.0, Point { x: 50, y: 50 });
         assert_eq!(session.eraser_diameter_px(), 28);
         assert_eq!(session.width_px(), width);
+    }
+
+    #[test]
+    fn erase_hit_expands_with_the_eraser_diameter() {
+        let mut session = ready_session();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Line))
+            .unwrap();
+        drag(&mut session, Point { x: 20, y: 50 }, Point { x: 80, y: 50 });
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Eraser))
+            .unwrap();
+
+        for _ in 0..4 {
+            session.wheel(-1.0, Point { x: 50, y: 40 });
+        }
+        drag(&mut session, Point { x: 50, y: 32 }, Point { x: 50, y: 40 });
+        assert_eq!(session.document().objects().len(), 1);
+
+        for _ in 0..4 {
+            session.wheel(1.0, Point { x: 50, y: 40 });
+        }
+        drag(&mut session, Point { x: 50, y: 32 }, Point { x: 50, y: 40 });
+        assert!(session.document().objects().is_empty());
+    }
+
+    #[test]
+    fn text_touch_expands_with_the_eraser_radius() {
+        let mut session = ready_session();
+        let object = Object {
+            id: 99,
+            origin: Point { x: 100, y: 100 },
+            color: [255, 0, 0],
+            data: ObjectData::Text {
+                text: "Hi!".to_owned(),
+                family: DEFAULT_TEXT_FAMILY.to_owned(),
+                size_px: 16,
+            },
+        };
+        let bounds = session.text_system.bounds(&object);
+        let beside = Point {
+            x: bounds.x - 5,
+            y: bounds.y,
+        };
+
+        assert!(!object_touched(
+            &mut session.text_system,
+            &object,
+            beside,
+            beside,
+            2.0
+        ));
+        assert!(object_touched(
+            &mut session.text_system,
+            &object,
+            beside,
+            beside,
+            10.0
+        ));
     }
 
     #[test]
@@ -2059,7 +2124,7 @@ mod tests {
             ellipse_object(Point { x: 60, y: 60 }),
         );
 
-        drag(&mut session, Point { x: 40, y: 50 }, Point { x: 60, y: 55 });
+        drag(&mut session, Point { x: 45, y: 40 }, Point { x: 55, y: 40 });
         assert_eq!(
             session.document().objects().len(),
             1,
@@ -3205,7 +3270,7 @@ mod tests {
         session
             .command(AnnotationCommand::Tool(AnnotationTool::Eraser))
             .unwrap();
-        drag(&mut session, Point { x: 40, y: 35 }, Point { x: 60, y: 45 });
+        drag(&mut session, Point { x: 45, y: 40 }, Point { x: 55, y: 40 });
         assert_eq!(session.document().objects().len(), 1);
     }
 
