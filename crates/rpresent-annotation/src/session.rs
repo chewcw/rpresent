@@ -366,9 +366,10 @@ impl Session {
             AnnotationCommand::Delete => {
                 self.mark_selection();
                 self.cancel();
-                if let Some(id) = self.sole_selection() {
-                    self.selection.clear();
-                    self.document.delete(&[id]);
+                let ids: Vec<ObjectId> = self.selection.iter().copied().collect();
+                self.selection.clear();
+                if !ids.is_empty() {
+                    self.document.delete(&ids);
                 }
             }
             AnnotationCommand::Tool(tool) => {
@@ -643,6 +644,9 @@ impl Session {
         if self.selection.is_empty() {
             let preset = if forward { Preset::Next } else { Preset::Prev };
             return self.apply_command(AnnotationCommand::Color(preset));
+        }
+        if self.selection.len() > 1 {
+            return Ok(());
         }
         self.recolour_selected(forward);
         Ok(())
@@ -4218,5 +4222,86 @@ mod tests {
         );
         assert!(!session.status().text_editing);
         assert!(session.selection().is_empty());
+    }
+
+    #[test]
+    fn delete_removes_whole_group_in_one_undo_step() {
+        let (mut session, ids) = three_shape_session();
+        let text_id = add_text_label(&mut session);
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 220, y: 170 },
+        );
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1], text_id]);
+        session.command(AnnotationCommand::Delete).unwrap();
+        let remaining: Vec<ObjectId> = session
+            .document()
+            .objects()
+            .iter()
+            .map(|object| object.id)
+            .collect();
+        assert_eq!(remaining, vec![ids[2]]);
+        assert!(session.selection().is_empty());
+        session.command(AnnotationCommand::Undo).unwrap();
+        let restored: Vec<ObjectId> = session
+            .document()
+            .objects()
+            .iter()
+            .map(|object| object.id)
+            .collect();
+        assert_eq!(restored, vec![ids[0], ids[1], ids[2], text_id]);
+        assert_eq!(
+            session.document().objects()[0].origin,
+            Point { x: 20, y: 20 }
+        );
+        assert_eq!(
+            session.document().objects()[1].origin,
+            Point { x: 120, y: 20 }
+        );
+        session.command(AnnotationCommand::Redo).unwrap();
+        let remaining: Vec<ObjectId> = session
+            .document()
+            .objects()
+            .iter()
+            .map(|object| object.id)
+            .collect();
+        assert_eq!(remaining, vec![ids[2]]);
+    }
+
+    #[test]
+    fn colour_shortcuts_do_nothing_with_group_selected() {
+        let (mut session, ids) = three_shape_session();
+        drag(
+            &mut session,
+            Point { x: 10, y: 10 },
+            Point { x: 200, y: 90 },
+        );
+        press(&mut session, "c");
+        assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
+        assert_eq!(session.document().objects()[1].color, [255, 0, 0]);
+        assert_eq!(session.color(), [255, 0, 0]);
+        assert_eq!(selected_ids(&session), vec![ids[0], ids[1]]);
+        press(&mut session, "C");
+        assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
+        assert_eq!(session.color(), [255, 0, 0]);
+        session
+            .command(AnnotationCommand::Color(Preset::Next))
+            .unwrap();
+        assert_eq!(session.color(), [255, 255, 0]);
+        assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
+        session.command(AnnotationCommand::Undo).unwrap();
+        assert_eq!(session.document().objects().len(), 2);
+    }
+
+    #[test]
+    fn sole_selection_still_recolours_after_box_pick_of_one() {
+        let (mut session, ids) = three_shape_session();
+        drag(&mut session, Point { x: 10, y: 10 }, Point { x: 90, y: 90 });
+        assert_eq!(selected_ids(&session), vec![ids[0]]);
+        press(&mut session, "c");
+        assert_eq!(session.document().objects()[0].color, [255, 255, 0]);
+        assert_eq!(session.document().objects()[1].color, [255, 0, 0]);
+        assert_eq!(session.color(), [255, 255, 0]);
     }
 }
