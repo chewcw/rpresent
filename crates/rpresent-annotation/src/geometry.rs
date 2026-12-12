@@ -246,17 +246,6 @@ pub(crate) fn segment_segment_distance(a1: Point, a2: Point, b1: Point, b2: Poin
         .min(point_segment_distance(b2, a1, a2))
 }
 
-/// Shortest distance from a point to a rectangle; zero inside.
-pub(crate) fn point_rect_distance(point: Point, rect: &Rect) -> f64 {
-    if rect.contains(point) {
-        return 0.0;
-    }
-    rect.edges()
-        .map(|(start, end)| point_segment_distance(point, start, end))
-        .into_iter()
-        .fold(f64::INFINITY, f64::min)
-}
-
 /// Shortest distance from a segment to a rectangle; zero on any overlap.
 pub(crate) fn segment_rect_distance(start: Point, end: Point, rect: &Rect) -> f64 {
     if rect.contains(start) || rect.contains(end) {
