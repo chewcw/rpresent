@@ -1453,7 +1453,14 @@ impl Session {
                 ..
             }) => {
                 if moved {
-                    Some(box_rect(start, current).padded(2))
+                    Some(crate::render::stroke_bounds(
+                        start,
+                        &rect_outline(Point {
+                            x: current.x - start.x,
+                            y: current.y - start.y,
+                        }),
+                        self.width_px(),
+                    ))
                 } else {
                     None
                 }
