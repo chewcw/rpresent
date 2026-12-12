@@ -469,3 +469,21 @@ fn returning_to_zoom_requires_a_new_press() {
         Some((PointerOwner::Zoom, down(30, 40)))
     );
 }
+
+#[test]
+fn annotation_hover_moves_pass_without_a_button_but_zoom_moves_do_not() {
+    let mut input = coordinator(InputStatus {
+        annotation_enabled: true,
+        annotation_ready: true,
+        ..Default::default()
+    });
+    input.confirm_owner(PointerOwner::Annotation, 1);
+    assert_eq!(
+        input.handle_pointer(1, moved(30, 40)),
+        Some((PointerOwner::Annotation, moved(30, 40)))
+    );
+
+    let mut zoom = coordinator(zoom_only());
+    zoom.confirm_owner(PointerOwner::Zoom, 1);
+    assert_eq!(zoom.handle_pointer(1, moved(30, 40)), None);
+}

@@ -784,6 +784,12 @@ impl Coordinator {
         }
         let target = self.input.preferred_owner();
         if target == PointerOwner::Annotation {
+            if self.input.confirmed_target() != target {
+                return Ok(());
+            }
+            if let Some(action) = self.input.handle_wheel(modifiers, delta, x, y) {
+                self.dispatch_input(action)?;
+            }
             return Ok(());
         }
         if self.lifecycle.is_suppressed() && self.layers.zoom.requested {
@@ -2009,6 +2015,7 @@ mod tests {
         rig.settle();
         assert_eq!(rig.app.input.confirmed_target(), PointerOwner::Annotation);
         rig.zoom_inputs.clear();
+        rig.annotation_inputs.clear();
         rig.event(AppEvent::Native(NativeEvent::Shortcut(
             ShortcutEvent::Wheel(WheelEvent {
                 epoch: Some(rig.epoch()),
@@ -2019,6 +2026,18 @@ mod tests {
             }),
         )));
         rig.settle();
+        assert!(
+            rig.annotation_inputs.iter().any(|request| {
+                matches!(
+                    request,
+                    AnnotationRequest::Wheel {
+                        delta: 1.0,
+                        root: (100, 200)
+                    }
+                )
+            }),
+            "annotation wheel request"
+        );
         assert!(rig.resizes.is_empty());
         assert!(rig.zoom_inputs.is_empty());
         rig.event(AppEvent::AnnotationRuntime(AnnotationEvent::Status(
