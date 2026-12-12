@@ -149,13 +149,21 @@ fn spotlight_mode_still_emits_spotlight_wheel_not_zoom_wheel() {
 }
 
 #[test]
-fn annotation_mode_emits_nothing_on_wheel() {
+fn annotation_mode_emits_annotation_wheel_action() {
     let bindings = ShortcutConfig::default().validate().unwrap();
     let input_bindings = InputBindings::from(&bindings);
     let router = InputRouter::new(input_bindings, ActiveMode::Spotlight);
 
     assert_eq!(
         router.handle_wheel_for_owner(Mods::CTRL, 1.0, 0, 0, PointerOwner::Annotation),
+        Some(InputAction::AnnotationWheel {
+            delta: 1.0,
+            cursor_x: 0,
+            cursor_y: 0
+        })
+    );
+    assert_eq!(
+        router.handle_wheel_for_owner(Mods::SHIFT, 1.0, 0, 0, PointerOwner::Annotation),
         None
     );
 }
@@ -230,7 +238,7 @@ fn up() -> RawPointer {
 }
 
 #[test]
-fn annotation_owns_drawing_but_active_zoom_keeps_the_wheel() {
+fn annotation_owns_drawing_and_wheel_while_zoom_is_active() {
     let input = coordinator(InputStatus {
         zoom_ready: true,
         zoom_active: true,
@@ -240,7 +248,14 @@ fn annotation_owns_drawing_but_active_zoom_keeps_the_wheel() {
     });
 
     assert_eq!(input.preferred_owner(), PointerOwner::Annotation);
-    assert_eq!(input.handle_wheel(Mods::CTRL, 1.0, 40, 50), None);
+    assert_eq!(
+        input.handle_wheel(Mods::CTRL, 1.0, 40, 50),
+        Some(InputAction::AnnotationWheel {
+            delta: 1.0,
+            cursor_x: 40,
+            cursor_y: 50
+        })
+    );
 }
 
 #[test]
@@ -400,6 +415,11 @@ fn every_status_combination_selects_a_defined_owner_and_wheel_route() {
         let expected_wheel = match expected_owner {
             PointerOwner::Spotlight => Some(InputAction::SpotlightWheel { delta: 1.0 }),
             PointerOwner::Zoom => Some(InputAction::ZoomWheel {
+                delta: 1.0,
+                cursor_x: -100,
+                cursor_y: 200,
+            }),
+            PointerOwner::Annotation => Some(InputAction::AnnotationWheel {
                 delta: 1.0,
                 cursor_x: -100,
                 cursor_y: 200,
