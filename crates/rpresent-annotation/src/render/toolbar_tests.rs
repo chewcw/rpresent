@@ -278,7 +278,7 @@ fn every_toolbar_transition_keeps_partial_frames_identical_to_full_frames() {
         },
         300,
     );
-    assert!(session.selection().is_some());
+    assert!(!session.selection().is_empty());
     parity(&mut session, &mut partial, &mut full, "selected");
 
     // Preset change through the picker while selected.

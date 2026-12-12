@@ -1,7 +1,7 @@
 use cosmic_text::Color as TextColor;
 use tiny_skia::{FillRule, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use crate::document::{Object, ObjectData, Point};
+use crate::document::{Object, ObjectData, ObjectId, Point};
 use crate::error::OverlayError;
 use crate::geometry::{Rect, arrow_outline, ellipse_outline, rect_outline};
 use crate::session::{Gesture, Session, TEXT_BOX_PADDING_PX, TextEdit};
@@ -152,12 +152,14 @@ impl Renderer {
             _ => {}
         }
 
-        if session.text_edit.is_none()
-            && let Some(id) = session.selection()
-            && let Some(object) = objects.iter().find(|object| object.id == id)
-        {
-            let bounds = object_paint_bounds(&mut session.text_system, object).padded(1);
-            draw_selection(&mut self.pixmap, &self.mask, bounds, &clip);
+        if session.text_edit.is_none() {
+            let selected: Vec<ObjectId> = session.selection().iter().copied().collect();
+            for id in selected {
+                if let Some(object) = objects.iter().find(|object| object.id == id) {
+                    let bounds = object_paint_bounds(&mut session.text_system, object).padded(1);
+                    draw_selection(&mut self.pixmap, &self.mask, bounds, &clip);
+                }
+            }
         }
 
         if let Some(edit) = session.text_edit.as_mut() {

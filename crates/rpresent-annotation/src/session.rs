@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use cosmic_text::{Action, Motion};
@@ -146,7 +146,7 @@ pub struct Session {
     clear_on_exit: bool,
     shortcuts: ShortcutDispatcher,
     pub(crate) text_system: TextSystem,
-    selection: Option<ObjectId>,
+    selection: BTreeSet<ObjectId>,
     pub(crate) gesture: Option<Gesture>,
     pub(crate) text_edit: Option<TextEdit>,
     pub(crate) damage: Option<Rect>,
@@ -198,7 +198,7 @@ impl Session {
             clear_on_exit: config.clear_on_exit,
             shortcuts: ShortcutDispatcher::new(bindings),
             text_system: TextSystem::new(),
-            selection: None,
+            selection: BTreeSet::new(),
             gesture: None,
             text_edit: None,
             damage: None,
@@ -224,8 +224,21 @@ impl Session {
         }
     }
 
-    pub fn selection(&self) -> Option<ObjectId> {
-        self.selection
+    pub fn selection(&self) -> &BTreeSet<ObjectId> {
+        &self.selection
+    }
+
+    fn select_only(&mut self, id: ObjectId) {
+        self.selection.clear();
+        self.selection.insert(id);
+    }
+
+    fn sole_selection(&self) -> Option<ObjectId> {
+        if self.selection.len() == 1 {
+            self.selection.iter().next().copied()
+        } else {
+            None
+        }
     }
 
     pub fn tool(&self) -> AnnotationTool {
@@ -259,7 +272,7 @@ impl Session {
             text_sizes: &self.text_sizes,
             can_undo: self.document.can_undo(),
             can_redo: self.document.can_redo(),
-            has_selection: self.selection.is_some(),
+            has_selection: !self.selection.is_empty(),
             has_content: !self.document.objects().is_empty(),
         }
     }
@@ -311,7 +324,7 @@ impl Session {
                 }
                 self.mark_selection();
                 self.cancel();
-                self.selection = None;
+                self.selection.clear();
                 self.editing_requested = false;
             }
             AnnotationCommand::Toggle => {
@@ -319,7 +332,7 @@ impl Session {
                     self.clear_on_leave();
                     self.mark_selection();
                     self.cancel();
-                    self.selection = None;
+                    self.selection.clear();
                 }
                 self.editing_requested = !self.editing_requested;
             }
@@ -330,7 +343,7 @@ impl Session {
                 self.mark_all();
                 self.mark_selection();
                 self.cancel();
-                self.selection = None;
+                self.selection.clear();
                 self.document.undo();
                 self.mark_all();
             }
@@ -338,14 +351,15 @@ impl Session {
                 self.mark_all();
                 self.mark_selection();
                 self.cancel();
-                self.selection = None;
+                self.selection.clear();
                 self.document.redo();
                 self.mark_all();
             }
             AnnotationCommand::Delete => {
                 self.mark_selection();
                 self.cancel();
-                if let Some(id) = self.selection.take() {
+                if let Some(id) = self.sole_selection() {
+                    self.selection.clear();
                     self.document.delete(&[id]);
                 }
             }
@@ -507,7 +521,7 @@ impl Session {
         self.mark_all();
         self.mark_selection();
         self.cancel();
-        self.selection = None;
+        self.selection.clear();
         self.document.clear();
     }
 
@@ -614,7 +628,7 @@ impl Session {
     }
 
     fn cycle_colour_shortcut(&mut self, forward: bool) -> Result<(), String> {
-        if self.selection.is_none() {
+        if self.selection.is_empty() {
             let preset = if forward { Preset::Next } else { Preset::Prev };
             return self.apply_command(AnnotationCommand::Color(preset));
         }
@@ -623,7 +637,7 @@ impl Session {
     }
 
     fn recolour_selected(&mut self, forward: bool) {
-        let Some(id) = self.selection else {
+        let Some(id) = self.sole_selection() else {
             return;
         };
         let Some(object) = self
@@ -650,8 +664,8 @@ impl Session {
     fn escape(&mut self) {
         if self.gesture.is_some() {
             self.gesture = None;
-        } else if self.selection.is_some() {
-            self.selection = None;
+        } else if !self.selection.is_empty() {
+            self.selection.clear();
         } else {
             self.clear_on_leave();
             self.editing_requested = false;
@@ -1037,11 +1051,11 @@ impl Session {
 
     fn select_down(&mut self, root: Point, time: Duration) {
         let Some(id) = self.hit_object(root) else {
-            self.selection = None;
+            self.selection.clear();
             self.last_click = None;
             return;
         };
-        self.selection = Some(id);
+        self.select_only(id);
         let double = self.register_click(id, time, root);
         if double && self.is_text(id) {
             self.open_text(id);
@@ -1057,14 +1071,14 @@ impl Session {
 
     fn text_down(&mut self, root: Point, time: Duration) {
         if let Some(id) = self.hit_object(root) {
-            self.selection = Some(id);
+            self.select_only(id);
             let double = self.register_click(id, time, root);
             if double && self.is_text(id) {
                 self.open_text(id);
             }
             return;
         }
-        self.selection = None;
+        self.selection.clear();
         self.last_click = None;
         self.start_text_draft(root);
     }
@@ -1131,7 +1145,7 @@ impl Session {
         );
         self.next_draft_id += 1;
         self.gesture = None;
-        self.selection = Some(id);
+        self.select_only(id);
         self.begin_text_edit(TextEdit {
             id: draft.id(),
             object: Some(id),
@@ -1160,15 +1174,15 @@ impl Session {
             Some(id) => {
                 if text.is_empty() {
                     self.document.delete(&[id]);
-                    self.selection = None;
+                    self.selection.clear();
                 } else if self.document.replace(id, edit.origin, edit.color, data) {
-                    self.selection = Some(id);
+                    self.select_only(id);
                 }
             }
             None => {
                 if !text.is_empty() {
                     let id = self.document.insert(edit.origin, edit.color, data);
-                    self.selection = Some(id);
+                    self.select_only(id);
                 }
             }
         }
@@ -1273,17 +1287,19 @@ impl Session {
     }
 
     fn mark_selection(&mut self) {
-        if let Some(id) = self.selection
-            && let Some(object) = self
+        let selected: Vec<ObjectId> = self.selection.iter().copied().collect();
+        for id in selected {
+            if let Some(object) = self
                 .document
                 .objects()
                 .iter()
                 .find(|object| object.id == id)
                 .cloned()
-        {
-            let bounds =
-                crate::render::object_paint_bounds(&mut self.text_system, &object).padded(2);
-            self.mark(bounds);
+            {
+                let bounds =
+                    crate::render::object_paint_bounds(&mut self.text_system, &object).padded(2);
+                self.mark(bounds);
+            }
         }
     }
 
@@ -1856,14 +1872,14 @@ mod tests {
             Point { x: 50, y: 50 },
             Duration::from_millis(0),
         );
-        assert_eq!(session.selection(), None, "interior misses");
+        assert!(session.selection().is_empty(), "interior misses");
 
         click(
             &mut session,
             Point { x: 50, y: 20 },
             Duration::from_millis(100),
         );
-        assert!(session.selection().is_some(), "outline hits");
+        assert!(!session.selection().is_empty(), "outline hits");
     }
 
     #[test]
@@ -2487,7 +2503,7 @@ mod tests {
             Point { x: 25, y: 0 },
             Duration::from_millis(500),
         );
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
         session.command(AnnotationCommand::Delete).unwrap();
         assert!(session.document().objects().is_empty());
         session.command(AnnotationCommand::Undo).unwrap();
@@ -2623,7 +2639,7 @@ mod tests {
             .command(AnnotationCommand::Tool(AnnotationTool::Select))
             .unwrap();
         click(session, Point { x: 25, y: 0 }, Duration::from_millis(500));
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
     }
 
     #[test]
@@ -2640,7 +2656,8 @@ mod tests {
         assert_eq!(object.id, before.id);
         assert_eq!(object.origin, before.origin);
         assert_eq!(object.data, before.data);
-        assert_eq!(session.selection(), Some(before.id));
+        assert_eq!(session.selection().len(), 1);
+        assert!(session.selection().contains(&before.id));
         press(&mut session, "c");
         assert_eq!(session.document().objects()[0].color, [0, 255, 0]);
         assert_eq!(session.color(), [0, 255, 0]);
@@ -2657,7 +2674,7 @@ mod tests {
         assert_eq!(session.document().objects()[0].color, [0, 0, 0]);
         press(&mut session, "c");
         assert_eq!(session.document().objects()[0].color, [255, 0, 0]);
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
     }
 
     #[test]
@@ -2751,7 +2768,7 @@ mod tests {
             Point { x: 25, y: 0 },
             Duration::from_millis(500),
         );
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
         press(&mut session, "Delete");
         assert_eq!(session.document().objects().len(), 1);
         press(&mut session, "Ctrl+F9");
@@ -2969,13 +2986,13 @@ mod tests {
             Point { x: 50, y: 40 },
             Duration::from_millis(100),
         );
-        assert!(session.selection().is_none());
+        assert!(session.selection().is_empty());
         click(
             &mut session,
             Point { x: 50, y: 20 },
             Duration::from_millis(300),
         );
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
     }
 
     #[test]
@@ -2997,13 +3014,13 @@ mod tests {
             Point { x: 20, y: 40 },
             Duration::from_millis(100),
         );
-        assert!(session.selection().is_some());
+        assert!(!session.selection().is_empty());
         click(
             &mut session,
             Point { x: 40, y: 40 },
             Duration::from_millis(300),
         );
-        assert!(session.selection().is_none());
+        assert!(session.selection().is_empty());
     }
 
     #[test]
@@ -3143,14 +3160,14 @@ mod tests {
             Point { x: 50, y: 50 },
             Duration::from_millis(100),
         );
-        assert!(session.selection().is_some(), "shaft");
+        assert!(!session.selection().is_empty(), "shaft");
 
         click(
             &mut session,
             Point { x: 30, y: 40 },
             Duration::from_millis(300),
         );
-        assert!(session.selection().is_none(), "open V");
+        assert!(session.selection().is_empty(), "open V");
 
         let arrow = session.document().objects()[0].clone();
         let [_, _, barb_a, _] = arrow_outline(Point { x: 60, y: 0 }, session.width_px());
@@ -3159,7 +3176,7 @@ mod tests {
             arrow.point(barb_a),
             Duration::from_millis(500),
         );
-        assert!(session.selection().is_some(), "barb");
+        assert!(!session.selection().is_empty(), "barb");
     }
 
     #[test]
