@@ -151,6 +151,26 @@ impl Renderer {
                     &clip,
                 );
             }
+            Some(Gesture::Box {
+                start,
+                current,
+                moved: true,
+                ..
+            }) => {
+                let end = Point {
+                    x: current.x - start.x,
+                    y: current.y - start.y,
+                };
+                draw_polyline(
+                    &mut self.pixmap,
+                    &self.mask,
+                    *start,
+                    &rect_outline(end),
+                    session.width_px(),
+                    session.color(),
+                    &clip,
+                );
+            }
             _ => {}
         }
 
@@ -825,6 +845,153 @@ mod tests {
             &mut reference,
             whole,
             "group moved",
+        );
+    }
+
+    #[test]
+    fn box_drag_preview_draws_box_outline_and_keeps_selection_until_release() {
+        let mut session = Session::new(
+            &AnnotationConfig::default(),
+            &crate::session::default_bindings(),
+        )
+        .unwrap();
+        session.command(AnnotationCommand::On).unwrap();
+        session.ownership(Some(1));
+        let mut partial = Renderer::new(200, 100).unwrap();
+        let whole = partial.full_bounds();
+        partial.redraw(&mut session, whole).unwrap();
+        session.take_damage();
+        let mut reference = Renderer::new(200, 100).unwrap();
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Rect))
+            .unwrap();
+        drag(&mut session, (20, 20), (80, 80));
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Line))
+            .unwrap();
+        drag(&mut session, (120, 20), (180, 20));
+        let rect_id = session.document().objects()[0].id;
+        let line_id = session.document().objects()[1].id;
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Select))
+            .unwrap();
+        session.pointer(
+            1,
+            PointerInput::Down {
+                root: CanvasPoint { x: 50, y: 20 },
+                time: Duration::from_millis(1000),
+                modifiers: crate::Modifiers::default(),
+            },
+        );
+        session.pointer(
+            1,
+            PointerInput::Up {
+                root: CanvasPoint { x: 50, y: 20 },
+                time: Duration::from_millis(1010),
+                modifiers: crate::Modifiers::default(),
+            },
+        );
+        assert!(session.selection().contains(&rect_id));
+        assert_parity(
+            &mut session,
+            &mut partial,
+            &mut reference,
+            whole,
+            "one selected",
+        );
+
+        session.pointer(
+            1,
+            PointerInput::Down {
+                root: CanvasPoint { x: 110, y: 10 },
+                time: Duration::from_millis(2000),
+                modifiers: crate::Modifiers::default(),
+            },
+        );
+        session.pointer(
+            1,
+            PointerInput::Move {
+                root: CanvasPoint { x: 190, y: 30 },
+                time: Duration::from_millis(2010),
+                modifiers: crate::Modifiers::default(),
+            },
+        );
+        reference.redraw(&mut session, whole).unwrap();
+        let alpha = |x: usize, y: usize| reference.pixels()[(y * 200 + x) * 4 + 3];
+        assert!(alpha(150, 10) > 0, "box top edge mid-drag");
+        assert_eq!(alpha(150, 25), 0, "box interior mid-drag");
+        assert!(
+            session.selection().contains(&rect_id),
+            "selection unchanged mid-drag"
+        );
+        assert_parity(
+            &mut session,
+            &mut partial,
+            &mut reference,
+            whole,
+            "box mid-drag",
+        );
+
+        session.pointer(
+            1,
+            PointerInput::Up {
+                root: CanvasPoint { x: 190, y: 30 },
+                time: Duration::from_millis(2020),
+                modifiers: crate::Modifiers::default(),
+            },
+        );
+        assert!(session.selection().contains(&line_id));
+        assert!(!session.selection().contains(&rect_id));
+        assert_parity(
+            &mut session,
+            &mut partial,
+            &mut reference,
+            whole,
+            "box released",
+        );
+    }
+
+    #[test]
+    fn per_shape_highlights_mark_each_shape_with_no_union_box() {
+        let mut session = Session::new(
+            &AnnotationConfig::default(),
+            &crate::session::default_bindings(),
+        )
+        .unwrap();
+        session.command(AnnotationCommand::On).unwrap();
+        session.ownership(Some(1));
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Line))
+            .unwrap();
+        drag(&mut session, (20, 20), (60, 20));
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Rect))
+            .unwrap();
+        drag(&mut session, (120, 70), (160, 90));
+        session
+            .command(AnnotationCommand::Tool(AnnotationTool::Select))
+            .unwrap();
+        drag(&mut session, (10, 10), (170, 95));
+        assert_eq!(session.selection().len(), 2);
+        let line = session.document().objects()[0].clone();
+        let rect = session.document().objects()[1].clone();
+        let line_bounds = object_paint_bounds(&mut session.text_system, &line).padded(1);
+        let rect_bounds = object_paint_bounds(&mut session.text_system, &rect).padded(1);
+
+        let mut renderer = Renderer::new(200, 100).unwrap();
+        let whole = renderer.full_bounds();
+        renderer.redraw(&mut session, whole).unwrap();
+        let alpha = |x: usize, y: usize| renderer.pixels()[(y * 200 + x) * 4 + 3];
+        let line_top = (line_bounds.x - 1..=line_bounds.right())
+            .any(|x| alpha(x as usize, (line_bounds.y - 1) as usize) > 0);
+        let rect_top = (rect_bounds.x - 1..=rect_bounds.right())
+            .any(|x| alpha(x as usize, (rect_bounds.y - 1) as usize) > 0);
+        assert!(line_top, "highlight perimeter on the line");
+        assert!(rect_top, "highlight perimeter on the rect");
+        assert_eq!(
+            alpha(100, (line_bounds.y - 1) as usize),
+            0,
+            "no union box across the gap"
         );
     }
 }
